@@ -36,6 +36,7 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
   onCreatePlaylistInWebview,
 }) => {
   const { t } = useI18n();
+  const supportsAppleMusic = window.auraAPI?.capabilities?.appleMusicLocal !== false;
   const [sourceTab, setSourceTab] = useState<'spotify' | 'apple' | 'url'>('spotify');
 
   // Spotify & Apple Music Library State
@@ -320,7 +321,7 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#181818]/95 border border-white/15 rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden text-white"
+        className="bg-[#181818]/95 backdrop-blur-md border border-white/15 rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden text-white"
       >
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#181818]">
@@ -329,8 +330,12 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
               <RefreshCw className="w-5 h-5 text-[#1DB954]" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">{t.importer.modalTitle}</h2>
-              <p className="text-xs text-neutral-400">{t.importer.modalSubtitle}</p>
+              <h2 className="text-base font-bold text-white">
+                {supportsAppleMusic ? t.importer.modalTitle : t.importer.modalTitleSpotifyOnly}
+              </h2>
+              <p className="text-xs text-neutral-400">
+                {supportsAppleMusic ? t.importer.modalSubtitle : t.importer.modalSubtitleSpotifyOnly}
+              </p>
             </div>
           </div>
 
@@ -396,23 +401,25 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
                 <span>{t.importer.tabSpotify}</span>
               </button>
 
-              <button
-                onClick={() => {
-                  setSourceTab('apple');
-                  setStatusError(null);
-                  if (!appleData) {
-                    handleConnectAppleMusic();
-                  }
-                }}
-                className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer ${
-                  sourceTab === 'apple'
-                    ? 'border-[#FA243C] text-[#FA243C] bg-[#FA243C]/10 rounded-t-lg'
-                    : 'border-transparent text-neutral-400 hover:text-white'
-                }`}
-              >
-                <Music className="w-4 h-4" />
-                <span>{t.importer.tabApple}</span>
-              </button>
+              {supportsAppleMusic && (
+                <button
+                  onClick={() => {
+                    setSourceTab('apple');
+                    setStatusError(null);
+                    if (!appleData) {
+                      handleConnectAppleMusic();
+                    }
+                  }}
+                  className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer ${
+                    sourceTab === 'apple'
+                      ? 'border-[#FA243C] text-[#FA243C] bg-[#FA243C]/10 rounded-t-lg'
+                      : 'border-transparent text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  <Music className="w-4 h-4" />
+                  <span>{t.importer.tabApple}</span>
+                </button>
+              )}
 
               <button
                 onClick={() => {

@@ -3,15 +3,17 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCw,
-  Home,
-  Heart,
   Settings,
   Minimize2,
   Maximize2,
   LogIn,
+  Minus,
+  Square,
+  X,
 } from 'lucide-react';
 import { AudioPreset, UserProfile } from '../../types';
-import { SettingsPopover, PlayerThemeMode } from './SettingsPopover';
+import { SettingsPopover } from './SettingsPopover';
+import { AuraTheme } from '../../theme';
 import { AISearchIcon } from '../AISearch/AISearchIcon';
 import { useI18n } from '../../i18n';
 
@@ -20,13 +22,12 @@ interface TopNavigationBarProps {
   isMiniPlayer: boolean;
   isSettingsOpen: boolean;
   audioPreset: AudioPreset;
-  autoSkipAds: boolean;
-  themeMode: PlayerThemeMode;
-  onSelectThemeMode: (mode: PlayerThemeMode) => void;
+  themeMode: AuraTheme;
+  onSelectThemeMode: (mode: AuraTheme) => void;
   onGoBack: () => void;
   onGoForward: () => void;
   onReload: () => void;
-  onNavigate: (url: string) => void;
+  onProfileLoaded: (profile: UserProfile) => void;
   onOpenGoogleLogin: () => void;
   onLogout: () => void;
   onOpenAISearch: () => void;
@@ -34,7 +35,6 @@ interface TopNavigationBarProps {
   onToggleMini: () => void;
   onToggleSettings: () => void;
   onSelectPreset: (preset: AudioPreset) => void;
-  onToggleAutoSkipAds: () => void;
 }
 
 export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
@@ -42,13 +42,12 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
   isMiniPlayer,
   isSettingsOpen,
   audioPreset,
-  autoSkipAds,
   themeMode,
   onSelectThemeMode,
   onGoBack,
   onGoForward,
   onReload,
-  onNavigate,
+  onProfileLoaded,
   onOpenGoogleLogin,
   onLogout,
   onOpenAISearch,
@@ -56,13 +55,15 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
   onToggleMini,
   onToggleSettings,
   onSelectPreset,
-  onToggleAutoSkipAds,
 }) => {
   const { t } = useI18n();
+  const isRightWindowControls = window.auraAPI?.capabilities?.windowControlsSide === 'right';
 
   return (
     <header
-      className="h-10 bg-[#0a0a0a] border-b border-white/10 flex items-center justify-between pl-20 pr-3 flex-shrink-0 relative z-50"
+      className={`h-10 bg-[#0a0a0a] border-b border-[color:var(--aura-accent)] flex items-center justify-between flex-shrink-0 relative z-50 ${
+        isRightWindowControls ? 'pl-3 pr-1.5' : 'pl-20 pr-3'
+      }`}
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       {/* Left Navigation Controls for YouTube Music */}
@@ -90,25 +91,6 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
           title={t.topBar.reload}
         >
           <RotateCw className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="h-4 w-[1px] bg-white/10 mx-1" />
-
-        <button
-          onClick={() => onNavigate('https://music.youtube.com/')}
-          className="px-2.5 py-1 rounded-lg text-xs font-medium text-neutral-300 hover:text-white hover:bg-white/10 flex items-center gap-1.5 transition cursor-pointer"
-        >
-          <Home className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">{t.topBar.home}</span>
-        </button>
-
-        <button
-          onClick={() => onNavigate('https://music.youtube.com/playlist?list=LM')}
-          className="px-2.5 py-1 rounded-lg text-xs font-medium text-neutral-300 hover:text-white hover:bg-white/10 flex items-center gap-1.5 transition cursor-pointer"
-          title={t.topBar.likedSongsTooltip}
-        >
-          <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500" />
-          <span className="hidden md:inline">{t.topBar.likedSongs}</span>
         </button>
       </div>
 
@@ -169,9 +151,9 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
           <SettingsPopover
             ytmProfile={ytmProfile}
             audioPreset={audioPreset}
-            autoSkipAds={autoSkipAds}
             themeMode={themeMode}
             onSelectThemeMode={onSelectThemeMode}
+            onProfileLoaded={onProfileLoaded}
             onOpenGoogleLogin={() => {
               onToggleSettings();
               onOpenGoogleLogin();
@@ -182,8 +164,36 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
               onOpenImporter();
             }}
             onSelectPreset={onSelectPreset}
-            onToggleAutoSkipAds={onToggleAutoSkipAds}
           />
+        )}
+
+        {isRightWindowControls && (
+          <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-white/10">
+            <button
+              onClick={() => window.auraAPI?.windowMinimize?.()}
+              className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              title={t.topBar.minimize}
+              aria-label={t.topBar.minimize}
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => window.auraAPI?.windowToggleMaximize?.()}
+              className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              title={t.topBar.maximize}
+              aria-label={t.topBar.maximize}
+            >
+              <Square className="w-3 h-3" />
+            </button>
+            <button
+              onClick={() => window.auraAPI?.windowClose?.()}
+              className="p-1.5 rounded-md text-neutral-400 hover:text-white hover:bg-red-500/80 transition cursor-pointer"
+              title={t.topBar.close}
+              aria-label={t.topBar.close}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
       </div>
     </header>

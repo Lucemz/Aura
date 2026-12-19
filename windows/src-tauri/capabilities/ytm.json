@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ytm-capability",
+  "description": "Allows only the embedded YouTube Music webview to return JS evaluation results via ytm_eval_callback",
+  "webviews": ["ytm"],
+  "local": false,
+  "remote": {
+    "urls": ["https://music.youtube.com/*"]
+  },
+  "permissions": []
+}
