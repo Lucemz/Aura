@@ -7,7 +7,7 @@ import { useI18n } from '../../i18n';
 interface AISearchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onPlayTrack: (videoId: string) => void;
+  onPlayTrack: (videoId: string) => Promise<boolean>;
   onLikeTrack: (videoId: string) => Promise<boolean>;
 }
 
@@ -23,6 +23,7 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
   const [loadingStepIdx, setLoadingStepIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [songs, setSongs] = useState<AISongRecommendation[]>([]);
+  const [openingTrack, setOpeningTrack] = useState(false);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
 
@@ -67,10 +68,22 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
     }
   };
 
-  const handlePlay = (song: AISongRecommendation) => {
-    setActiveVideoId(song.videoId);
-    onPlayTrack(song.videoId);
-    onClose();
+  const handlePlay = async (song: AISongRecommendation) => {
+    if (openingTrack) return;
+    setOpeningTrack(true);
+    setError(null);
+    try {
+      if (await onPlayTrack(song.videoId)) {
+        setActiveVideoId(song.videoId);
+        onClose();
+      } else {
+        setError(t.aiSearch.errorPlayback);
+      }
+    } catch {
+      setError(t.aiSearch.errorPlayback);
+    } finally {
+      setOpeningTrack(false);
+    }
   };
 
   const handleLike = async (e: React.MouseEvent, videoId: string) => {
@@ -93,7 +106,7 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[620px] bg-[#212121]/95 border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[78vh]"
+        className="w-full max-w-[620px] bg-[#212121]/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[78vh]"
       >
         {/* Native YouTube Music Search Bar Header */}
         <form
