@@ -16,7 +16,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
     private var isMiniPlayer = false
     private var previousFrame: NSRect?
     private var overlayExpanded = false
-    private var isUiLoaded = false
+    private var initialPlayerLoad: Task<Void, Never>?
 
     func setupWindow() {
         let initialFrame = NSRect(x: 0, y: 0, width: 1240, height: 820)
@@ -92,27 +92,29 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         }
         contentView.postsFrameChangedNotifications = true
 
-        // Load UI and restore cached Google cookies before loading YouTube Music
-        uiWebView.load(URLRequest(url: AppConfig.localUIEntryURL))
-
-        Task { @MainActor in
+        initialPlayerLoad = Task { @MainActor [weak self] in
             await GoogleAuthService.shared.restoreCachedCookiesIntoWebKit()
-            self.ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-            if self.isUiLoaded {
-                self.emitAuthSuccessToUI()
-            }
+            self?.ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
         }
+        uiWebView.load(URLRequest(url: AppConfig.localUIEntryURL))
 
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func emitAuthSuccessToUI() {
-        guard isUiLoaded else { return }
+    private func emitAuthChangedToUI() {
         uiWebView.evaluateJavaScript(
-            "window.__auraEmitAuthSuccess && window.__auraEmitAuthSuccess();",
+            "window.__auraEmitAuthChanged?.();",
             completionHandler: nil
         )
+    }
+
+    private func signInToYouTubeMusic() async -> Bool {
+        await initialPlayerLoad?.value
+        guard await GoogleAuthService.shared.authenticateViaExternalChrome() else { return false }
+        ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
+        emitAuthChangedToUI()
+        return true
     }
 
     func showWindow() {
@@ -173,11 +175,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
             if isExplicitLogin {
                 decisionHandler(.cancel)
                 Task { @MainActor in
-                    let ok = await GoogleAuthService.shared.authenticateViaExternalChrome()
-                    if ok {
-                        self.ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-                        self.emitAuthSuccessToUI()
-                    }
+                    _ = await self.signInToYouTubeMusic()
                 }
                 return
             }
@@ -194,23 +192,10 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         if let urlStr = navigationAction.request.url?.absoluteString,
            urlStr.contains("accounts.google.com") || urlStr.contains("youtube.com/signin") {
             Task { @MainActor in
-                let ok = await GoogleAuthService.shared.authenticateViaExternalChrome()
-                if ok {
-                    self.ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-                    self.emitAuthSuccessToUI()
-                }
+                _ = await self.signInToYouTubeMusic()
             }
         }
         return nil
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView == uiWebView {
-            isUiLoaded = true
-            emitAuthSuccessToUI()
-        } else if webView == ytmWebView, isUiLoaded {
-            emitAuthSuccessToUI()
-        }
     }
 
     // MARK: - WKScriptMessageHandler (auraBridge)
@@ -229,10 +214,6 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
             if overlayExpanded != expanded {
                 overlayExpanded = expanded
                 layoutWebViews()
-                let blurJS = expanded
-                    ? "document.body.style.transition = 'filter 0.18s ease'; document.body.style.filter = 'blur(8px) brightness(0.6)';"
-                    : "document.body.style.filter = 'none';"
-                ytmWebView.evaluateJavaScript(blurJS, completionHandler: nil)
             }
             return
         case "startWindowDrag":
@@ -267,6 +248,10 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
                     responseObj = await YouTubeMusicService.shared.evaluateInWebView(ytmWebView, js: code) ?? NSNull()
                 }
 
+            case "getYouTubeSession":
+                await initialPlayerLoad?.value
+                responseObj = await GoogleAuthService.shared.getSapisidFromCookieStore() != nil
+
             case "getUserProfile":
                 if await GoogleAuthService.shared.getSapisidFromCookieStore() != nil {
                     let profile = await YouTubeMusicService.shared.fetchAccountProfile(in: ytmWebView)
@@ -286,16 +271,13 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
                 }
 
             case "openGoogleLogin":
-                let ok = await GoogleAuthService.shared.authenticateViaExternalChrome()
-                if ok {
-                    ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-                    emitAuthSuccessToUI()
-                }
-                responseObj = ok
+                responseObj = await signInToYouTubeMusic()
 
             case "logout":
+                await initialPlayerLoad?.value
                 await GoogleAuthService.shared.clearYouTubeSession()
                 ytmWebView.reload()
+                emitAuthChangedToUI()
                 responseObj = true
 
             case "connectSpotify":
@@ -333,11 +315,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
 
             case "playYouTubeMusicVideo":
                 let videoId = (args["videoId"] as? String) ?? ""
-                if !videoId.isEmpty {
-                    responseObj = await YouTubeMusicService.shared.playVideo(in: ytmWebView, videoId: videoId)
-                } else {
-                    responseObj = false
-                }
+                responseObj = YouTubeMusicService.shared.playVideo(in: ytmWebView, videoId: videoId)
 
             case "aiRecommendSongs":
                 let prompt = (args["prompt"] as? String) ?? ""

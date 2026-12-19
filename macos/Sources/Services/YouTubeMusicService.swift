@@ -104,67 +104,20 @@ final class YouTubeMusicService {
         return nil
     }
 
-    /// Plays a YouTube Music track immediately by `videoId` inside the `WKWebView`
-    func playVideo(in webView: WKWebView, videoId: String) async -> Bool {
+    /// Opens the selected track in the existing YouTube Music view.
+    func playVideo(in webView: WKWebView, videoId: String) -> Bool {
         let trimmed = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.range(of: "^[a-zA-Z0-9_-]{11}$", options: .regularExpression) != nil,
-              let idData = try? JSONSerialization.data(withJSONObject: [trimmed]),
-              let idJSON = String(data: idData, encoding: .utf8) else {
+              var watchURL = URLComponents(
+                  url: AppConfig.youtubeMusicHomeURL.appendingPathComponent("watch"),
+                  resolvingAgainstBaseURL: false
+              ) else {
             return false
         }
 
-        let playJS = """
-        (async function() {
-          const vid = (\(idJSON))[0];
-          try {
-            // 1. Try YouTube Music Polymer native navigation command
-            const app = document.querySelector('ytmusic-app');
-            if (app) {
-              if (typeof app.navigate === 'function') {
-                app.navigate({ watchEndpoint: { videoId: vid } });
-              }
-              app.dispatchEvent(new CustomEvent('yt-navigate', {
-                bubbles: true,
-                composed: true,
-                detail: { endpoint: { watchEndpoint: { videoId: vid } } }
-              }));
-              app.dispatchEvent(new CustomEvent('yt-action', {
-                bubbles: true,
-                composed: true,
-                detail: {
-                  actionName: 'yt-navigate',
-                  args: [{ watchEndpoint: { videoId: vid } }]
-                }
-              }));
-            }
-
-            // 2. Also try movie_player API if a player instance is already active
-            const mp = document.getElementById('movie_player');
-            if (mp && typeof mp.loadVideoById === 'function') {
-              mp.loadVideoById(vid);
-              if (typeof mp.playVideo === 'function') mp.playVideo();
-            }
-
-            // Wait briefly and check if the active video matches vid
-            await new Promise(r => setTimeout(r, 250));
-            const currentVid = mp && typeof mp.getVideoData === 'function'
-              ? (mp.getVideoData() && mp.getVideoData().video_id)
-              : null;
-
-            if (currentVid === vid) {
-              const v = document.querySelector('video');
-              if (v && v.paused) v.play().catch(() => {});
-              return 'spa-ok';
-            }
-          } catch (e) {}
-
-          // 3. Guaranteed fallback: navigate directly to the YouTube Music watch URL
-          window.location.href = 'https://music.youtube.com/watch?v=' + vid;
-          return 'nav-fallback';
-        })()
-        """
-        _ = await evaluateInWebView(webView, js: playJS)
-        return true
+        watchURL.queryItems = [URLQueryItem(name: "v", value: trimmed)]
+        guard let url = watchURL.url else { return false }
+        return webView.load(URLRequest(url: url)) != nil
     }
 
     /// Fetches the signed-in YouTube Music account profile from `account_menu` inside the `WKWebView`
