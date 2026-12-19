@@ -10,6 +10,12 @@ release/
 *.dmg
 *.zip
 *.blockmap
+*.exe
+*.msi
+
+# Tauri / Rust build artifacts
+windows/src-tauri/target/
+windows/src-tauri/gen/
 
 # Temporary files & logs
 *.log

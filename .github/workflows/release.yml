@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (Apple Silicon arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: bash macos/build-safari-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-macos
+          path: release/Aura-Safari-arm64.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64 WebView2)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --manifest-path windows/src-tauri/Cargo.toml
+      - name: Build Windows NSIS & MSI installers
+        working-directory: windows
+        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi
+      - name: Stage Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-win | Out-Null
+          $exe = Get-ChildItem -Path "windows/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem -Path "windows/src-tauri/target/release/bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS .exe installer not found" }
+          if (-not $msi) { throw "MSI installer not found" }
+          Copy-Item $exe.FullName "release-win/Aura-Windows-x64-Setup.exe"
+          Copy-Item $msi.FullName "release-win/Aura-Windows-x64.msi"
+          Get-ChildItem release-win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-windows
+          path: release-win/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare release files & SHA256SUMS
+        run: |
+          mkdir -p dist-release
+          cp artifacts/aura-macos/Aura-Safari-arm64.dmg dist-release/
+          cp artifacts/aura-windows/Aura-Windows-x64-Setup.exe dist-release/
+          cp artifacts/aura-windows/Aura-Windows-x64.msi dist-release/
+          (cd dist-release && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist-release
+          cat dist-release/SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          cat <<'EOF' > release-notes.md
+          ## Aura ${{ env.TAG_NAME }} — Native macOS (Safari WebKit) & Windows (Edge WebView2)
+
+          ### Downloads
+          - **macOS (Apple Silicon `arm64`, macOS 13+):** `Aura-Safari-arm64.dmg` (~2 MB native Swift + `WKWebView` with Apple Spatial Audio & Mac `Music.app` importer)
+          - **Windows 10/11 (x64):** `Aura-Windows-x64-Setup.exe` (NSIS installer) or `Aura-Windows-x64.msi` (native Rust + Tauri v2 + shared low-RAM Edge WebView2)
+
+          ### Highlights
+          - **Ultra-Low RAM on Both Platforms:** Zero bundled Chromium — macOS uses Safari `WKWebView` (`~2 MB`) and Windows uses system Edge `WebView2` with a shared process/cache environment.
+          - **Multi-Model Aura AI Search:** Keyless Pollinations default + Gemini, OpenAI, Groq, Anthropic Claude, and OpenRouter with dynamic `/models` discovery & 7-day rolling telemetry.
+          - **Spotify OAuth & Public Playlist Importer:** Full OAuth 2.0 PKCE + GraphQL pagination + public playlist link extractor, plus native `Music.app` JXA importer on macOS.
+          - **Real-Time 3-Band Web Audio Equalizer & Custom Accent Themes.**
+          EOF
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist-release/* --clobber
+            gh release edit "$TAG_NAME" --notes-file release-notes.md
+          else
+            gh release create "$TAG_NAME" dist-release/* \
+              --title "Aura $TAG_NAME — macOS WebKit & Windows WebView2" \
+              --notes-file release-notes.md
+          fi

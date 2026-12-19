@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  frontend:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+
+  macos:
+    name: macOS Native Swift Build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: bash macos/build-safari-release.sh
+      - name: Verify macOS artifacts
+        run: |
+          test -f release/Aura-Safari-arm64.dmg
+          ls -lh release/Aura-Safari-arm64.dmg
+
+  windows:
+    name: Windows Tauri v2 Test & Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --manifest-path windows/src-tauri/Cargo.toml
+      - name: Build Windows NSIS & MSI installers
+        working-directory: windows
+        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi

@@ -1,13 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { AudioPreset, UserProfile } from './types';
 import {
-  evalInYouTubeMusic,
   applyEqualizerPresetInYTM,
   likeTrackInYouTubeMusic,
   createPlaylistInYouTubeMusic,
 } from './services/ytmBridgeService';
 import { TopNavigationBar } from './components/TopBar/TopNavigationBar';
-import { PlayerThemeMode } from './components/TopBar/SettingsPopover';
+import { auraAccents, AuraTheme } from './theme';
 import { MusicImporterModal } from './components/Importer/MusicImporterModal';
 import { AISearchModal } from './components/AISearch/AISearchModal';
 
@@ -20,100 +19,65 @@ export const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMiniPlayer, setIsMiniPlayer] = useState(false);
   const [audioPreset, setAudioPreset] = useState<AudioPreset>('flat');
-  const [autoSkipAds, setAutoSkipAds] = useState<boolean>(() => {
+  const [themeMode, setThemeMode] = useState<AuraTheme>(() => {
     try {
-      return localStorage.getItem('__aura_auto_skip_ads') !== 'false';
-    } catch {
-      return true;
-    }
+      const savedTheme = localStorage.getItem('__aura_ui_theme_mode');
+      if (savedTheme && Object.prototype.hasOwnProperty.call(auraAccents, savedTheme)) {
+        return savedTheme as AuraTheme;
+      }
+    } catch {}
+    return 'violet';
   });
-  const [themeMode, setThemeMode] = useState<PlayerThemeMode>(
-    () => (localStorage.getItem('__aura_ui_theme_mode') as PlayerThemeMode) || 'dynamic'
-  );
 
-  const isSafari = Boolean(window.auraAPI?.isSafariEngine);
+  const isNativeDualWebView = Boolean(
+    window.auraAPI?.isNativeDualWebView || window.auraAPI?.isSafariEngine
+  );
+  const overlayExpanded = isImporterOpen || isSettingsOpen || isAISearchOpen;
 
   // Notify native macOS WKWebView host when a modal/popover is open so overlay expands/shrinks
   useEffect(() => {
-    window.auraAPI?.setOverlayExpanded?.(isImporterOpen || isSettingsOpen || isAISearchOpen);
-  }, [isImporterOpen, isSettingsOpen, isAISearchOpen]);
-
-  const checkAuthStatus = useCallback(async () => {
-    if (window.auraAPI?.getUserProfile) {
-      const profile = await window.auraAPI.getUserProfile();
-      setYtmProfile(profile);
-    }
-  }, []);
+    window.auraAPI?.setOverlayExpanded?.(overlayExpanded);
+  }, [overlayExpanded]);
 
   useEffect(() => {
-    checkAuthStatus();
-    if (window.auraAPI?.onAuthSuccess) {
-      return window.auraAPI.onAuthSuccess(() => {
-        checkAuthStatus();
-        if (!window.auraAPI?.isSafariEngine && webviewRef.current) {
-          try {
-            webviewRef.current.loadURL('https://music.youtube.com/');
-          } catch {
-            try {
-              webviewRef.current.reload();
-            } catch {}
-          }
-        }
-      });
-    }
-  }, [checkAuthStatus]);
+    const api = window.auraAPI;
+    if (!api) return;
 
-  // Sync autoSkipAds across separate WebKit origins (aura://app -> music.youtube.com)
-  useEffect(() => {
-    const syncAutoSkip = () => {
-      evalInYouTubeMusic(
-        `window.__auraSetAutoSkipAds && window.__auraSetAutoSkipAds(${JSON.stringify(autoSkipAds)})`,
-        webviewRef.current
-      ).catch(() => {});
+    let requestVersion = 0;
+    const refreshSession = () => {
+      const version = ++requestVersion;
+      api.getYouTubeSession()
+        .then((loggedIn) => {
+          if (version === requestVersion) setYtmProfile({ loggedIn });
+        })
+        .catch(() => {});
     };
-    syncAutoSkip();
-    const timer = setTimeout(syncAutoSkip, 2500);
-    return () => clearTimeout(timer);
-  }, [autoSkipAds]);
+    const unsubscribe = api.onAuthChanged(refreshSession);
+    refreshSession();
+    return () => {
+      requestVersion++;
+      unsubscribe();
+    };
+  }, []);
 
   const handleSelectPreset = (preset: AudioPreset) => {
     setAudioPreset(preset);
     applyEqualizerPresetInYTM(preset, webviewRef.current);
   };
 
-  const handleToggleAutoSkipAds = () => {
-    const next = !autoSkipAds;
-    setAutoSkipAds(next);
-    try {
-      localStorage.setItem('__aura_auto_skip_ads', next ? 'true' : 'false');
-    } catch {}
-    evalInYouTubeMusic(
-      `window.__auraSetAutoSkipAds && window.__auraSetAutoSkipAds(${JSON.stringify(next)})`,
-      webviewRef.current
-    ).catch(() => {});
-  };
-
-  const handleSelectThemeMode = (mode: PlayerThemeMode) => {
+  const handleSelectThemeMode = (mode: AuraTheme) => {
     setThemeMode(mode);
     try {
       localStorage.setItem('__aura_ui_theme_mode', mode);
     } catch {}
-    evalInYouTubeMusic(
-      `window.__auraSetThemeMode && window.__auraSetThemeMode(${JSON.stringify(mode)})`,
-      webviewRef.current
-    ).catch(() => {});
   };
 
   const handleLikeTrack = useCallback(async (videoId: string): Promise<boolean> => {
     return await likeTrackInYouTubeMusic(videoId, webviewRef.current);
   }, []);
 
-  const handlePlayTrack = useCallback((videoId: string) => {
-    if (window.auraAPI?.playYouTubeMusicVideo) {
-      window.auraAPI.playYouTubeMusicVideo(videoId);
-      return;
-    }
-    navigateIframe(`https://music.youtube.com/watch?v=${videoId}`);
+  const handlePlayTrack = useCallback(async (videoId: string): Promise<boolean> => {
+    return (await window.auraAPI?.playYouTubeMusicVideo?.(videoId)) ?? false;
   }, []);
 
   const handleCreatePlaylist = useCallback(
@@ -144,37 +108,18 @@ export const App: React.FC = () => {
   };
 
   const handleOpenGoogleLogin = async () => {
-    if (window.auraAPI?.openGoogleLogin) {
-      await window.auraAPI.openGoogleLogin();
-      await checkAuthStatus();
-      if (window.auraAPI?.webviewReload) {
-        window.auraAPI.webviewReload();
-      } else {
-        try {
-          webviewRef.current?.reload();
-        } catch {}
-      }
-    }
+    await window.auraAPI?.openGoogleLogin();
   };
 
   const handleLogout = async () => {
-    if (window.auraAPI?.logout) {
-      await window.auraAPI.logout();
-      setYtmProfile({ loggedIn: false });
-      if (window.auraAPI?.webviewReload) {
-        window.auraAPI.webviewReload();
-      } else {
-        try {
-          webviewRef.current?.reload();
-        } catch {}
-      }
-    }
+    await window.auraAPI?.logout();
   };
 
   return (
     <div
+      style={{ '--aura-accent': auraAccents[themeMode] } as React.CSSProperties}
       className={`w-screen h-screen flex flex-col text-white overflow-hidden select-none ${
-        isSafari ? 'bg-transparent' : 'bg-[#030303]'
+        isNativeDualWebView ? 'bg-transparent' : 'bg-[#030303]'
       }`}
     >
       <TopNavigationBar
@@ -182,7 +127,6 @@ export const App: React.FC = () => {
         isMiniPlayer={isMiniPlayer}
         isSettingsOpen={isSettingsOpen}
         audioPreset={audioPreset}
-        autoSkipAds={autoSkipAds}
         themeMode={themeMode}
         onSelectThemeMode={handleSelectThemeMode}
         onGoBack={() =>
@@ -200,7 +144,7 @@ export const App: React.FC = () => {
             ? window.auraAPI.webviewReload()
             : webviewRef.current?.reload()
         }
-        onNavigate={navigateIframe}
+        onProfileLoaded={setYtmProfile}
         onOpenGoogleLogin={handleOpenGoogleLogin}
         onLogout={handleLogout}
         onOpenAISearch={() => {
@@ -214,10 +158,9 @@ export const App: React.FC = () => {
         onToggleMini={handleToggleMini}
         onToggleSettings={() => setIsSettingsOpen(!isSettingsOpen)}
         onSelectPreset={handleSelectPreset}
-        onToggleAutoSkipAds={handleToggleAutoSkipAds}
       />
 
-      {isSafari ? (
+      {isNativeDualWebView ? (
         <main
           onClick={() => {
             if (isSettingsOpen) setIsSettingsOpen(false);

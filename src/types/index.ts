@@ -132,14 +132,28 @@ export interface AIStatusInfo {
   };
 }
 
+export interface AuraCapabilities {
+  appleMusicLocal: boolean;
+  spatialAudio: boolean;
+  windowControlsSide: 'left' | 'right';
+}
+
 declare global {
   interface Window {
     auraAPI?: {
+      platform?: 'macos' | 'windows';
+      isNativeDualWebView?: boolean;
+      capabilities?: AuraCapabilities;
+      windowMinimize?: () => void;
+      windowToggleMaximize?: () => Promise<boolean>;
+      windowClose?: () => void;
+
+      getYouTubeSession: () => Promise<boolean>;
       getUserProfile: () => Promise<UserProfile>;
       getSapisidAuthHeader: () => Promise<string | null>;
       openGoogleLogin: () => Promise<boolean>;
       logout: () => Promise<boolean>;
-      onAuthSuccess: (callback: () => void) => () => void;
+      onAuthChanged: (callback: () => void) => () => void;
 
       connectSpotify: (forceReauth?: boolean) => Promise<ProviderLibraryResult>;
       getCachedSpotify: () => Promise<ProviderLibraryResult>;

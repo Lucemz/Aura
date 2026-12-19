@@ -1,21 +1,25 @@
 {
   "name": "aura",
-  "version": "2.0.0",
-  "description": "Native macOS Music Player powered by Safari WebKit (Spatial Audio), AI Vibe Search, and Spotify/Apple Music Importer",
+  "version": "2.2.0",
+  "description": "Ultra-lightweight native macOS & Windows Music Player (Safari WebKit / Edge WebView2), AI Vibe Search, and Library Importer",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "dist": "bash macos/build-safari-release.sh",
-    "dist:safari": "bash macos/build-safari-release.sh"
+    "dist:safari": "bash macos/build-safari-release.sh",
+    "dist:windows": "npm run build && cd windows && npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi",
+    "test:windows": "cargo test --manifest-path windows/src-tauri/Cargo.toml"
   },
   "keywords": [
     "ai",
     "music",
     "youtube",
     "gemini",
-    "macos"
+    "macos",
+    "windows",
+    "tauri"
   ],
   "author": "Antigravity",
   "license": "MIT",

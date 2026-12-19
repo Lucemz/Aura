@@ -1,13 +1,13 @@
 <div align="center">
   <img src="build/icon.png" alt="Aura Logo" width="128" height="128" />
   <h1>Aura</h1>
-  <p><strong>Native macOS Music Experience with Apple Spatial Audio, Semantic AI Search & Cross-Platform Library Importer</strong></p>
+  <p><strong>Ultra-Lightweight Native macOS &amp; Windows Music Experience with Spatial Audio, Semantic AI Search &amp; Cross-Platform Library Importer</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/macOS-13.0%2B%20(Apple%20Silicon)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
-    <img src="https://img.shields.io/badge/Engine-Safari%20WebKit%20%2B%20AVFoundation-006CFF?style=flat-square&logo=safari&logoColor=white" alt="Safari WebKit" />
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20(x64%20WebView2)-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/Engine-WebKit%20%2F%20WebView2-006CFF?style=flat-square" alt="WebKit & WebView2" />
     <img src="https://img.shields.io/badge/Spatial%20Audio-Dynamic%20Head%20Tracking-8b5cf6?style=flat-square" alt="Spatial Audio" />
-    <img src="https://img.shields.io/badge/Bundle%20Size-2.0%20MB-10b981?style=flat-square" alt="Bundle Size" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
   </p>
 
@@ -19,9 +19,9 @@
 
 ## Overview
 
-**Aura** is an ultra-lightweight (**2.0 MB**) native macOS application built on **Swift + Safari `WKWebView` (`AVFoundation`)** and **React + TypeScript**.
+**Aura** is an ultra-lightweight native desktop application built for **macOS** (**Swift + Safari `WKWebView`**, ~2.0 MB) and **Windows** (**Rust + Tauri v2 + Edge `WebView2`**), sharing a single **React + TypeScript** UI layer.
 
-Unlike Chromium/Electron wrappers that consume hundreds of megabytes of RAM and block Apple's native audio pipeline, Aura runs directly on macOS's native WebKit engine—unlocking **Apple Spatial Audio (*Spatialize Stereo* + Dynamic Head Tracking with AirPods Pro/Max)** in macOS Control Center while keeping 100% original audio and video quality.
+Unlike Electron wrappers that bundle an entire copy of Chromium and consume hundreds of megabytes of RAM, Aura uses each operating system's built-in web engine—unlocking **Apple Spatial Audio (*Spatialize Stereo* + Dynamic Head Tracking with AirPods Pro/Max)** on macOS and shared, low-RAM **Edge WebView2** playback on Windows 10/11 while keeping 100% original audio and video quality.
 
 ---
 
@@ -29,12 +29,12 @@ Unlike Chromium/Electron wrappers that consume hundreds of megabytes of RAM and 
 
 ### 1. Native Apple Spatial Audio (`WKWebView` + `AVFoundation`)
 - Full support for **Spatialize Stereo** (*Fixed* and *Head Tracked*) in macOS Control Center with AirPods Pro, AirPods Max, and AirPods (3rd/4th Gen).
-- **100% Untouched Audio & Video Quality:** Streams at original default quality without downsampling or transcoding.
-- **Scoped Polymer Style Engine & Instant-Click WebKit View:** Applies scoped CSS accent variables cleanly across YouTube Music's Polymer UI and enables `acceptsFirstMouse` so controls respond on the very first click even when the window is inactive.
+- YouTube Music controls media preloading and playback quality.
+- **Instant-Click WebKit View:** Uses `acceptsFirstMouse` so controls respond on the first click even when the window is inactive.
 
 ### 2. Multi-Model Semantic AI Music Search (`Aura AI`)
 - Describe what you are doing, your mood, or your atmosphere (e.g., *"I'm coding late at night and need motivating music"*).
-- Instead of performing a literal keyword search, Aura's AI engine reasons about tracks that fit your vibe, resolves their official YouTube Music `videoId` and artwork, and starts playback immediately when clicked.
+- Aura's AI engine recommends tracks that fit your prompt, resolves their YouTube Music IDs and artwork, and opens the selected track directly in the player.
 - **Dynamic `/models` Discovery + Live Quota & Token Telemetry (7-Day Rolling Window):**
   - **Pollinations (Free Keyless Default)** — Works out-of-the-box with zero API key required and dynamically discovers available free models.
   - **Google Gemini (2.5 & 3.x)** (`AIza...`) — Dynamically lists your key's available Gemini models via `/models`.
@@ -53,9 +53,9 @@ Unlike Chromium/Electron wrappers that consume hundreds of megabytes of RAM and 
 - **Apple Music (Native macOS `Music.app` Bridge):** Reads your local macOS `Music.app` library, Favorite Songs, and Playlists in `< 0.1s` via batch JXA (`osascript`) with zero paid developer tokens required.
 - **Public Playlist URL Parser:** Paste any public Spotify playlist link to preview and transfer tracks.
 
-### 4. Real-Time Web Audio Equalizer & Dynamic Artwork Theme
+### 4. Real-Time Web Audio Equalizer & Aura Accent Colors
 - **3-Band Web Audio Equalizer:** Switch in real time between *Original (Flat)*, *Bass Boost*, *Vocal Clarity*, and *Warm Studio*.
-- **Dynamic Player Accent Color:** Automatically samples the dominant vibrant color from the currently playing song's artwork (or choose between *Aura Violet*, *Emerald*, *Cyan*, *Coral*, and *YT Red*).
+- **Aura Accent Colors:** Choose between *Aura Violet*, *Emerald*, *Cyan*, *Coral*, and *YT Red* for Aura's interface.
 - **Multi-Language (`i18n`):** Defaults to **English (`en`)** and automatically adapts to your macOS system language (**English** / **Spanish**), with a manual language switcher in Settings.
 
 ---
@@ -78,12 +78,12 @@ Aura/
 │       │   └── CryptoUtils.swift               # SHA-1 (SAPISIDHASH) & OAuth 2.0 PKCE S256
 │       ├── WebEngine/
 │       │   ├── AuraSchemeHandler.swift         # Zero-port custom scheme handler (aura://app)
-│       │   └── YouTubeEnhancerScripts.swift    # Static Aura branding, ad-skipper & JS bridge
+│       │   └── YouTubeEnhancerScripts.swift    # Static Aura branding and JS bridge
 │       ├── Services/
 │       │   ├── GoogleAuthService.swift         # Cookie store sync & SAPISIDHASH authentication
 │       │   ├── SpotifyService.swift            # Spotify OAuth 2.0 PKCE & Pathfinder GraphQL client
 │       │   ├── AppleMusicService.swift         # Native macOS Music.app JXA batch reader
-│       │   ├── YouTubeMusicService.swift       # InnerTube track matcher & instant SPA playback
+│       │   ├── YouTubeMusicService.swift       # InnerTube track matcher and direct playback navigation
 │       │   └── AISearchService.swift           # Semantic AI curator (Keyless default + multi-provider APIs)
 │       └── UI/
 │           └── MainWindowController.swift      # Dual WKWebView compositor & Mini-Player
@@ -107,8 +107,18 @@ Aura/
 │   │   └── ytmBridgeService.ts                 # 3-band BiquadFilter EQ & InnerTube mutations
 │   ├── types/
 │   │   └── index.ts                            # TypeScript domain contracts
-│   ├── App.tsx                                 # Root application state & WebKit bridge coordination
+│   ├── App.tsx                                 # Root application state & platform bridge coordination
 │   └── main.tsx                                # React root with I18nProvider
+├── windows/
+│   └── src-tauri/                            # Native Windows Tauri v2 (Rust + Edge WebView2)
+│       ├── Cargo.toml                          # LTO / size-optimized Rust crate configuration
+│       ├── tauri.conf.json                     # NSIS (.exe) & MSI bundle config
+│       ├── capabilities/                       # Per-webview ACL (ui local vs ytm remote)
+│       └── src/
+│           ├── core/                           # AppData paths, Spotify constants, PKCE/SHA-1 crypto
+│           ├── web_engine/                     # YTM enhancer & window.auraAPI Tauri IPC bridge
+│           ├── services/                       # Google CDP Auth, Spotify PKCE, InnerTube, AI Search
+│           └── ui/                             # Dual child WebView2 compositor & Mini-Player
 └── build/
     ├── icon.icns                               # macOS AppBundle icon
     └── icon.png                                # High-resolution Aura emblem
@@ -118,11 +128,10 @@ Aura/
 
 ## Getting Started
 
-### Prerequisites
-- **macOS 13.0+** (Apple Silicon `arm64`)
+### macOS (Apple Silicon `arm64`)
+- **macOS 13.0+**
 - **Node.js 18+** & **Xcode Command Line Tools (`swiftc`)**
 
-### Build & Install Native macOS Release (`.app` + `.dmg`)
 ```bash
 # 1. Install frontend dependencies
 npm install
@@ -139,18 +148,39 @@ The installer image is generated at:
 - `release/Aura-Safari-arm64.dmg` (~2.0 MB)
 - `release/Aura.app` (~2.0 MB)
 
+### Windows 10 / 11 (`x64`)
+- **Windows 10 / 11** with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11, auto-bootstrapped otherwise)
+- **Node.js 18+**, **Rust (`cargo`)**, and **MSVC Build Tools**
+
+```powershell
+# 1. Install frontend dependencies
+npm install
+
+# 2. Run Rust unit tests
+npm run test:windows
+
+# 3. Compile React bundle + Tauri v2 installers (.exe + .msi)
+npm run dist:windows
+```
+
+The Windows installers are generated under `windows/src-tauri/target/release/bundle/`:
+- `nsis/Aura_<version>_x64-setup.exe`
+- `msi/Aura_<version>_x64_en-US.msi`
+
 ---
 
 ## Privacy & Local Storage
 
 All user credentials, session cookies, and API keys are stored **strictly on your local machine** inside:
+- **macOS:** `~/Library/Application Support/Aura/`
+- **Windows:** `%APPDATA%\Aura\`
+
 ```text
-~/Library/Application Support/Aura/
 ├── google-cookies.json       # Local YouTube Music session cookies
 ├── spotify-oauth-token.json  # Local Spotify OAuth PKCE token
-└── aura-settings.json        # Optional user-provided Gemini API Key
+└── aura-settings.json        # AI config, API key & 7-day rolling telemetry
 ```
-None of these files are ever bundled into `Aura.app`, `Aura-Safari-arm64.dmg`, or committed to Git.
+None of these files are ever bundled into releases or committed to Git.
 
 ---
 

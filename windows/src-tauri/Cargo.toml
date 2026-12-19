@@ -1,0 +1,40 @@
+[package]
+name = "aura"
+version = "2.2.0"
+description = "Native Windows Music Player powered by Edge WebView2, AI Vibe Search, and Spotify Importer"
+authors = ["Aura"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "aura_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+url = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"
+open = "5"
+dirs = "5"
+sys-locale = "0.3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
