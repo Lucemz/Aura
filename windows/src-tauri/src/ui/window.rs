@@ -145,7 +145,7 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     #[cfg(target_os = "windows")]
     {
-        ui_win_builder = ui_win_builder.owner(&main_window)?;
+        ui_win_builder = ui_win_builder.parent(&main_window)?;
     }
 
     let ui_window = ui_win_builder.build()?;
