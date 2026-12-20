@@ -1,6 +1,6 @@
 {
   "name": "aura",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Ultra-lightweight native macOS & Windows Music Player (Safari WebKit / Edge WebView2), AI Vibe Search, and Library Importer",
   "type": "module",
   "scripts": {
