@@ -119,23 +119,33 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   ];
 
   useEffect(() => {
+    let active = true;
     if (window.auraAPI?.getAiStatus) {
       setLoadingModels(true);
       window.auraAPI
         .getAiStatus()
         .then((st) => {
-          if (st) {
+          if (active && st) {
             setAiStatus(st);
             setSelectedModel(st.selectedModel || 'openai-fast');
             setApiKeyInput(st.apiKey || '');
           }
         })
-        .finally(() => setLoadingModels(false));
+        .catch(() => {})
+        .finally(() => {
+          if (active) setLoadingModels(false);
+        });
     } else if (window.auraAPI?.getAiApiKey) {
-      window.auraAPI.getAiApiKey().then((key) => {
-        if (key) setApiKeyInput(key);
-      });
+      window.auraAPI
+        .getAiApiKey()
+        .then((key) => {
+          if (active && key) setApiKeyInput(key);
+        })
+        .catch(() => {});
     }
+    return () => {
+      active = false;
+    };
   }, []);
 
   const persistAiSettings = async (nextModel: AIModelId, nextKey: string) => {
@@ -160,6 +170,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         setSavedNotice(false);
         savedTimeoutRef.current = null;
       }, 1600);
+    } catch {
+      // Keep UI interactive even if provider model discovery fails
     } finally {
       setLoadingModels(false);
     }
@@ -211,7 +223,12 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const activePresetObj = presetOptions.find((item) => item.id === audioPreset) || presetOptions[0];
 
   return (
-    <div className="absolute right-0 top-9 w-[355px] bg-[#161616]/95 backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl p-3 z-50 space-y-2 max-h-[85vh] overflow-y-auto">
+    <div
+      data-aura-no-drag="true"
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="absolute right-0 top-9 w-[355px] bg-[#161616]/95 backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl p-3 z-50 space-y-2 max-h-[85vh] overflow-y-auto"
+    >
       {/* 1. Account & Library Accordion */}
       <div className="rounded-xl bg-white/[0.03] border border-white/[0.08] overflow-hidden">
         <button

@@ -164,9 +164,9 @@ enum YouTubeEnhancerScripts {
       // Native macOS window dragging when dragging the top bar background
       window.addEventListener('mousedown', (e) => {
         const target = e.target;
-        if (!target) return;
-        if (target.closest('button, input, a, [role="button"]')) return;
-        if (target.closest('header')) {
+        if (!target || !target.closest) return;
+        if (target.closest('[data-aura-no-drag], button, input, select, option, textarea, a, label, [role="button"]')) return;
+        if (target.closest('[data-aura-drag-region]') || target.closest('header')) {
           window.webkit.messageHandlers.auraBridge.postMessage({ id: 0, cmd: 'startWindowDrag', args: {} });
         }
       });

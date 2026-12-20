@@ -28,20 +28,87 @@ pub struct CachedCookie {
     pub http_only: bool,
     #[serde(default)]
     pub expires: f64,
+    #[serde(rename = "sameSite", default)]
+    pub same_site: Option<String>,
 }
 
 fn default_path() -> String {
     "/".to_string()
 }
 
-pub fn restore_cached_cookies<R: Runtime>(app: &AppHandle<R>) -> bool {
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Converts a `CachedCookie` into a `tauri::webview::Cookie<'static>` preserving `Max-Age`,
+/// `SameSite`, `Secure`, `HttpOnly`, `Path`, and `Domain` (omitting `Domain` for `__Host-` cookies).
+pub fn build_webview_cookie(c: &CachedCookie) -> Option<Cookie<'static>> {
+    if c.name.is_empty() || c.domain.is_empty() {
+        return None;
+    }
+
+    let path = if c.path.is_empty() { "/" } else { &c.path };
+    let is_host_prefix = c.name.starts_with("__Host-");
+    let is_secure = c.secure || is_host_prefix || c.name.starts_with("__Secure-");
+
+    let value_safe_for_header = !c.name.contains([';', '=', '\r', '\n'])
+        && !c.value.contains([';', '\r', '\n'])
+        && !path.contains([';', '\r', '\n'])
+        && !c.domain.contains([';', '\r', '\n']);
+
+    if value_safe_for_header {
+        let mut header = format!("{}={}; Path={}", c.name, c.value, path);
+        if !is_host_prefix {
+            header.push_str(&format!("; Domain={}", c.domain));
+        }
+        if c.expires > 0.0 {
+            let remaining = (c.expires.floor() as i64) - now_unix_secs();
+            if remaining > 0 {
+                header.push_str(&format!("; Max-Age={remaining}"));
+            }
+        }
+        if is_secure {
+            header.push_str("; Secure");
+        }
+        if c.http_only {
+            header.push_str("; HttpOnly");
+        }
+        if let Some(ref ss) = c.same_site {
+            match ss.to_ascii_lowercase().as_str() {
+                "none" if is_secure => header.push_str("; SameSite=None"),
+                "lax" => header.push_str("; SameSite=Lax"),
+                "strict" => header.push_str("; SameSite=Strict"),
+                _ => {}
+            }
+        }
+        if let Ok(parsed) = Cookie::parse(header) {
+            return Some(parsed);
+        }
+    }
+
+    let mut builder = Cookie::build((c.name.clone(), c.value.clone()))
+        .path(path.to_string())
+        .secure(is_secure)
+        .http_only(c.http_only);
+    if !is_host_prefix {
+        builder = builder.domain(c.domain.clone());
+    }
+    Some(builder.build())
+}
+
+fn read_cached_cookies_file() -> Vec<CachedCookie> {
     let path = config::google_cookies_cache_file();
     let Ok(raw) = fs::read(&path) else {
-        return false;
+        return Vec::new();
     };
-    let Ok(cookies) = serde_json::from_slice::<Vec<CachedCookie>>(&raw) else {
-        return false;
-    };
+    serde_json::from_slice::<Vec<CachedCookie>>(&raw).unwrap_or_default()
+}
+
+pub fn restore_cached_cookies<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let cookies = read_cached_cookies_file();
     if cookies.is_empty() {
         return false;
     }
@@ -57,38 +124,41 @@ pub fn inject_cookies_into_ytm<R: Runtime>(
     };
     let mut injected = false;
     for c in cookies {
-        if c.name.is_empty() || c.domain.is_empty() {
-            continue;
-        }
-        let mut builder = Cookie::build((c.name.clone(), c.value.clone()))
-            .domain(c.domain.clone())
-            .path(if c.path.is_empty() {
-                "/".to_string()
-            } else {
-                c.path.clone()
-            })
-            .secure(c.secure)
-            .http_only(c.http_only);
-
-        let _ = &mut builder;
-        if ytm.set_cookie(builder.build()).is_ok() {
-            injected = true;
+        if let Some(cookie) = build_webview_cookie(c) {
+            if ytm.set_cookie(cookie).is_ok() {
+                injected = true;
+            }
         }
     }
     injected
 }
 
 pub fn get_sapisid<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let ytm = app.get_webview("ytm")?;
-    let url = Url::parse(YOUTUBE_MUSIC_HOME_URL).ok()?;
-    let cookies = ytm.cookies_for_url(url).ok()?;
-    for c in cookies {
-        let name = c.name();
-        if name == "SAPISID" || name == "__Secure-3PAPISID" {
-            let val = c.value().to_string();
-            if !val.is_empty() {
-                return Some(val);
+    if let Some(ytm) = app.get_webview("ytm") {
+        if let Ok(url) = Url::parse(YOUTUBE_MUSIC_HOME_URL) {
+            if let Ok(cookies) = ytm.cookies_for_url(url) {
+                for c in cookies {
+                    let name = c.name();
+                    if name == "SAPISID" || name == "__Secure-3PAPISID" {
+                        let val = c.value().to_string();
+                        if !val.is_empty() {
+                            return Some(val);
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    // Fallback to persisted cookie cache in case WebView2 is still settling during startup.
+    let now = now_unix_secs() as f64;
+    for c in read_cached_cookies_file() {
+        if (c.name == "SAPISID" || c.name == "__Secure-3PAPISID")
+            && c.domain.contains("youtube.com")
+            && !c.value.is_empty()
+            && (c.expires <= 0.0 || c.expires > now)
+        {
+            return Some(c.value);
         }
     }
     None
@@ -129,6 +199,21 @@ pub async fn sign_in_to_youtube_music<R: Runtime>(app: &AppHandle<R>) -> bool {
     ok
 }
 
+fn cleanup_old_auth_sessions(base_dir: &PathBuf) {
+    if let Ok(entries) = fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("session-") {
+                        let _ = fs::remove_dir_all(&path);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub async fn authenticate_via_external_browser<R: Runtime>(app: &AppHandle<R>) -> bool {
     let state = app.state::<AppState>();
     if state
@@ -151,8 +236,12 @@ pub async fn authenticate_via_external_browser<R: Runtime>(app: &AppHandle<R>) -
         return false;
     };
 
-    let profile_dir = config::chrome_auth_profile_dir();
-    let _ = fs::create_dir_all(&profile_dir);
+    // Use a fresh per-attempt user-data-dir so lingering Chrome/Edge background processes
+    // never hijack the launch and ignore `--remote-debugging-port`.
+    let base_profile_dir = config::chrome_auth_profile_dir();
+    cleanup_old_auth_sessions(&base_profile_dir);
+    let session_dir = base_profile_dir.join(format!("session-{}", crypto::random_hex(6)));
+    let _ = fs::create_dir_all(&session_dir);
 
     let debug_port: u16 = 19300 + (rand::random::<u16>() % 600);
     let hl = if config::is_spanish_system() {
@@ -165,16 +254,23 @@ pub async fn authenticate_via_external_browser<R: Runtime>(app: &AppHandle<R>) -
     );
 
     let mut child = match Command::new(&browser_path)
-        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--user-data-dir={}", session_dir.display()))
         .arg(format!("--remote-debugging-port={debug_port}"))
+        .arg("--remote-allow-origins=*")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
+        .arg("--disable-background-mode")
+        .arg("--no-service-autorun")
+        .arg("--disable-extensions")
         .arg("--window-size=560,740")
         .arg(format!("--app={login_url}"))
         .spawn()
     {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(_) => {
+            let _ = fs::remove_dir_all(&session_dir);
+            return false;
+        }
     };
 
     let client = reqwest::Client::builder()
@@ -182,21 +278,44 @@ pub async fn authenticate_via_external_browser<R: Runtime>(app: &AppHandle<R>) -
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    for _ in 0..180 {
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
-        }
+    let mut authenticated = false;
+    let mut cdp_seen = false;
+    let mut consecutive_cdp_misses = 0u32;
+
+    for tick in 0..240 {
         tokio::time::sleep(Duration::from_secs(1)).await;
 
-        let list_url = format!("http://127.0.0.1:{debug_port}/json");
-        let Ok(resp) = client.get(&list_url).send().await else {
-            continue;
-        };
-        let Ok(targets) = resp.json::<Vec<Value>>().await else {
-            continue;
+        let list_url = format!("http://127.0.0.1:{debug_port}/json/list");
+        let targets_res = client.get(&list_url).send().await;
+
+        let targets = match targets_res {
+            Ok(resp) => match resp.json::<Vec<Value>>().await {
+                Ok(t) => {
+                    cdp_seen = true;
+                    consecutive_cdp_misses = 0;
+                    t
+                }
+                Err(_) => {
+                    consecutive_cdp_misses += 1;
+                    Vec::new()
+                }
+            },
+            Err(_) => {
+                consecutive_cdp_misses += 1;
+                // Only bail if the launcher exited AND CDP is unreachable (or never came up).
+                if let Ok(Some(_)) = child.try_wait() {
+                    if cdp_seen || tick >= 4 {
+                        break;
+                    }
+                }
+                if cdp_seen && consecutive_cdp_misses >= 3 {
+                    break;
+                }
+                continue;
+            }
         };
 
-        let Some(ws_url) = targets.iter().find_map(|t| {
+        let on_youtube_music = targets.iter().find_map(|t| {
             let is_page = t.get("type").and_then(|v| v.as_str()) == Some("page");
             let current_url = t.get("url").and_then(|v| v.as_str())?;
             let ws = t.get("webSocketDebuggerUrl").and_then(|v| v.as_str())?;
@@ -205,50 +324,105 @@ pub async fn authenticate_via_external_browser<R: Runtime>(app: &AppHandle<R>) -
             } else {
                 None
             }
-        }) else {
+        });
+
+        let Some(page_ws_url) = on_youtube_music else {
             continue;
         };
 
-        if let Some(cookies) = fetch_cookies_via_cdp(&ws_url).await {
+        // Prefer browser-level CDP endpoint for Storage.getCookies, with page target fallback.
+        let browser_ws_url = fetch_browser_ws_url(&client, debug_port).await;
+        let cookies = match browser_ws_url.as_deref() {
+            Some(bws) => match fetch_cookies_via_cdp(bws).await {
+                Some(c) if !c.is_empty() => Some(c),
+                _ => fetch_cookies_via_cdp(&page_ws_url).await,
+            },
+            None => fetch_cookies_via_cdp(&page_ws_url).await,
+        };
+
+        if let Some(cookies) = cookies {
             let has_sapisid = cookies.iter().any(|c| {
                 (c.name == "SAPISID" || c.name == "__Secure-3PAPISID")
                     && c.domain.contains("youtube.com")
+                    && !c.value.is_empty()
             });
             if has_sapisid {
                 if let Ok(serialized) = serde_json::to_vec_pretty(&cookies) {
                     config::write_secure_file(&config::google_cookies_cache_file(), &serialized);
                 }
                 inject_cookies_into_ytm(app, &cookies);
-                let _ = child.kill();
-                let _ = child.wait();
-                return true;
+                if let Some(bws) = browser_ws_url.as_deref() {
+                    close_browser_via_cdp(bws).await;
+                } else {
+                    close_browser_via_cdp(&page_ws_url).await;
+                }
+                authenticated = true;
+                break;
             }
         }
     }
 
     let _ = child.kill();
     let _ = child.wait();
-    false
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = fs::remove_dir_all(&session_dir);
+    authenticated
+}
+
+async fn fetch_browser_ws_url(client: &reqwest::Client, debug_port: u16) -> Option<String> {
+    let url = format!("http://127.0.0.1:{debug_port}/json/version");
+    let resp = client.get(&url).send().await.ok()?;
+    let json: Value = resp.json().await.ok()?;
+    json.get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+async fn close_browser_via_cdp(ws_url: &str) {
+    if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(ws_url).await {
+        let cmd = r#"{"id":99,"method":"Browser.close","params":{}}"#;
+        let _ = ws.send(Message::Text(cmd.to_string())).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), ws.next()).await;
+    }
+}
+
+async fn send_cdp_cookie_command(ws_url: &str, method: &str) -> Option<Vec<Value>> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.ok()?;
+    let cmd = format!(r#"{{"id":1,"method":"{method}","params":{{}}}}"#);
+    ws.send(Message::Text(cmd)).await.ok()?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let msg = tokio::time::timeout(remaining, ws.next())
+            .await
+            .ok()??
+            .ok()?;
+        let Message::Text(text) = msg else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if json.get("id").and_then(|v| v.as_u64()) != Some(1) {
+            continue;
+        }
+        return json
+            .get("result")?
+            .get("cookies")?
+            .as_array()
+            .cloned();
+    }
 }
 
 async fn fetch_cookies_via_cdp(ws_url: &str) -> Option<Vec<CachedCookie>> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.ok()?;
-    let cmd = r#"{"id":1,"method":"Network.getAllCookies","params":{}}"#;
-    ws.send(Message::Text(cmd.to_string())).await.ok()?;
-
-    let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await
-        .ok()??
-        .ok()?;
-    let Message::Text(text) = msg else {
-        return None;
+    let cookies = match send_cdp_cookie_command(ws_url, "Storage.getCookies").await {
+        Some(list) if !list.is_empty() => list,
+        _ => send_cdp_cookie_command(ws_url, "Network.getAllCookies").await?,
     };
-
-    let json: Value = serde_json::from_str(&text).ok()?;
-    let cookies = json
-        .get("result")?
-        .get("cookies")?
-        .as_array()?;
 
     let mut out = Vec::new();
     for item in cookies {
@@ -277,6 +451,10 @@ async fn fetch_cookies_via_cdp(ws_url: &str) -> Option<Vec<CachedCookie>> {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             expires: item.get("expires").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            same_site: item
+                .get("sameSite")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         });
     }
     Some(out)
@@ -292,6 +470,7 @@ fn find_compatible_browser() -> Option<PathBuf> {
                 candidates.push(b.join("Google\\Chrome\\Application\\chrome.exe"));
                 candidates.push(b.join("Microsoft\\Edge\\Application\\msedge.exe"));
                 candidates.push(b.join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"));
+                candidates.push(b.join("Vivaldi\\Application\\vivaldi.exe"));
             }
         }
         return candidates.into_iter().find(|p| p.is_file());
@@ -308,5 +487,51 @@ fn find_compatible_browser() -> Option<PathBuf> {
             .iter()
             .map(PathBuf::from)
             .find(|p| p.is_file())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_persistent_google_cookie_with_attributes() {
+        let future_ts = (now_unix_secs() + 86_400) as f64;
+        let cached = CachedCookie {
+            name: "__Secure-3PAPISID".to_string(),
+            value: "abc123/XYZ".to_string(),
+            domain: ".youtube.com".to_string(),
+            path: "/".to_string(),
+            secure: true,
+            http_only: false,
+            expires: future_ts,
+            same_site: Some("None".to_string()),
+        };
+
+        let cookie = build_webview_cookie(&cached).expect("cookie builds");
+        assert_eq!(cookie.name(), "__Secure-3PAPISID");
+        assert_eq!(cookie.value(), "abc123/XYZ");
+        assert_eq!(cookie.domain(), Some(".youtube.com"));
+        assert_eq!(cookie.secure(), Some(true));
+        assert!(cookie.max_age().is_some());
+    }
+
+    #[test]
+    fn host_prefix_cookie_omits_domain() {
+        let cached = CachedCookie {
+            name: "__Host-GAPS".to_string(),
+            value: "token123".to_string(),
+            domain: "accounts.google.com".to_string(),
+            path: "/".to_string(),
+            secure: true,
+            http_only: true,
+            expires: 0.0,
+            same_site: Some("Lax".to_string()),
+        };
+
+        let cookie = build_webview_cookie(&cached).expect("host cookie builds");
+        assert_eq!(cookie.domain(), None);
+        assert_eq!(cookie.secure(), Some(true));
+        assert_eq!(cookie.http_only(), Some(true));
     }
 }

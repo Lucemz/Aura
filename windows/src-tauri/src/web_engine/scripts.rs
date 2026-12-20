@@ -184,8 +184,8 @@ pub const UI_BRIDGE_INJECTION_JS: &str = r###"
     if (e.button !== 0) return;
     const target = e.target;
     if (!target || !target.closest) return;
-    if (target.closest('button, input, select, textarea, a, [role="button"]')) return;
-    if (target.closest('header')) {
+    if (target.closest('[data-aura-no-drag], button, input, select, option, textarea, a, label, [role="button"]')) return;
+    if (target.closest('[data-aura-drag-region]') || target.closest('header')) {
       invoke('start_window_drag').catch(() => {});
     }
   });
@@ -193,8 +193,8 @@ pub const UI_BRIDGE_INJECTION_JS: &str = r###"
   window.addEventListener('dblclick', (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
-    if (target.closest('button, input, select, textarea, a, [role="button"]')) return;
-    if (target.closest('header')) {
+    if (target.closest('[data-aura-no-drag], button, input, select, option, textarea, a, label, [role="button"]')) return;
+    if (target.closest('[data-aura-drag-region]') || target.closest('header')) {
       invoke('window_toggle_maximize').catch(() => {});
     }
   });

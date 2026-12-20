@@ -7,5 +7,7 @@
   "remote": {
     "urls": ["https://music.youtube.com/*"]
   },
-  "permissions": []
+  "permissions": [
+    "allow-ytm-eval-callback"
+  ]
 }
