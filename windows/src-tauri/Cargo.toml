@@ -1,6 +1,6 @@
 [package]
 name = "aura"
-version = "2.2.0"
+version = "2.2.1"
 description = "Native Windows Music Player powered by Edge WebView2, AI Vibe Search, and Spotify Importer"
 authors = ["Aura"]
 license = "MIT"
