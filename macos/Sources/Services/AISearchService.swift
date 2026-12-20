@@ -1001,13 +1001,10 @@ final class AISearchService {
         let targetModel = (model.isEmpty || model == "free-default") ? "openai-fast" : model
         let payload: [String: Any] = [
             "model": targetModel,
-            "reasoning_effort": "low",
-            "max_tokens": 2048,
             "messages": [
                 ["role": "system", "content": systemInstruction],
                 ["role": "user", "content": prompt],
             ],
-            "temperature": 0.7,
         ]
 
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)

@@ -27,12 +27,3 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.25);
 }
-
-/* macOS draggable window titlebar helper */
-.mac-drag-region {
-  -webkit-app-region: drag;
-}
-
-.mac-no-drag {
-  -webkit-app-region: no-drag;
-}

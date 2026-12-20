@@ -65,13 +65,11 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
       className={`h-10 bg-[#0a0a0a] border-b border-[color:var(--aura-accent)] flex items-center justify-between flex-shrink-0 relative z-50 ${
         isRightWindowControls ? 'pl-3 pr-1.5' : 'pl-20 pr-3'
       }`}
-      style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       {/* Left Navigation Controls for YouTube Music */}
       <div
         data-aura-no-drag="true"
         className="flex items-center gap-1"
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
         <button
           onClick={onGoBack}
@@ -100,7 +98,6 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
       <div
         data-aura-no-drag="true"
         className="flex items-center gap-2 relative"
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
         {!ytmProfile.loggedIn && (
           <button
