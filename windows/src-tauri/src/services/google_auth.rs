@@ -43,10 +43,37 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Converts a `CachedCookie` into a `tauri::webview::Cookie<'static>` preserving `Max-Age`,
-/// `SameSite`, `Secure`, `HttpOnly`, `Path`, and `Domain` (omitting `Domain` for `__Host-` cookies).
-pub fn build_webview_cookie(c: &CachedCookie) -> Option<Cookie<'static>> {
-    if c.name.is_empty() || c.domain.is_empty() {
+/// Expands a CDP cookie domain into the concrete host domains required by `wry`'s WebView2
+/// `set_cookie` wrapper (`cookie::Cookie::domain()` strips leading `.`, so WebView2's
+/// `CreateCookie` creates host-only cookies unless explicitly scoped to subdomains like
+/// `music.youtube.com` and `accounts.google.com`).
+pub fn target_domains_for_webview2(raw_domain: &str, cookie_name: &str) -> Vec<String> {
+    let trimmed = raw_domain.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let bare = trimmed.trim_start_matches('.');
+    if bare.is_empty() {
+        return Vec::new();
+    }
+    if cookie_name.starts_with("__Host-") {
+        return vec![bare.to_string()];
+    }
+    if trimmed.starts_with('.') {
+        match bare.to_ascii_lowercase().as_str() {
+            "youtube.com" => vec!["music.youtube.com".to_string(), "youtube.com".to_string()],
+            "google.com" => vec!["accounts.google.com".to_string(), "google.com".to_string()],
+            _ => vec![bare.to_string()],
+        }
+    } else {
+        vec![bare.to_string()]
+    }
+}
+
+/// Converts a `CachedCookie` into a `tauri::webview::Cookie<'static>` for a specific target domain,
+/// preserving `Max-Age`, `SameSite`, `Secure`, `HttpOnly`, and `Path`.
+pub fn build_webview_cookie_for_domain(c: &CachedCookie, domain: &str) -> Option<Cookie<'static>> {
+    if c.name.is_empty() || domain.is_empty() {
         return None;
     }
 
@@ -57,13 +84,10 @@ pub fn build_webview_cookie(c: &CachedCookie) -> Option<Cookie<'static>> {
     let value_safe_for_header = !c.name.contains([';', '=', '\r', '\n'])
         && !c.value.contains([';', '\r', '\n'])
         && !path.contains([';', '\r', '\n'])
-        && !c.domain.contains([';', '\r', '\n']);
+        && !domain.contains([';', '\r', '\n']);
 
     if value_safe_for_header {
-        let mut header = format!("{}={}; Path={}", c.name, c.value, path);
-        if !is_host_prefix {
-            header.push_str(&format!("; Domain={}", c.domain));
-        }
+        let mut header = format!("{}={}; Path={}; Domain={}", c.name, c.value, path, domain);
         if c.expires > 0.0 {
             let remaining = (c.expires.floor() as i64) - now_unix_secs();
             if remaining > 0 {
@@ -89,14 +113,18 @@ pub fn build_webview_cookie(c: &CachedCookie) -> Option<Cookie<'static>> {
         }
     }
 
-    let mut builder = Cookie::build((c.name.clone(), c.value.clone()))
+    let builder = Cookie::build((c.name.clone(), c.value.clone()))
+        .domain(domain.to_string())
         .path(path.to_string())
         .secure(is_secure)
         .http_only(c.http_only);
-    if !is_host_prefix {
-        builder = builder.domain(c.domain.clone());
-    }
     Some(builder.build())
+}
+
+pub fn build_webview_cookie(c: &CachedCookie) -> Option<Cookie<'static>> {
+    let domains = target_domains_for_webview2(&c.domain, &c.name);
+    let first = domains.first()?;
+    build_webview_cookie_for_domain(c, first)
 }
 
 fn read_cached_cookies_file() -> Vec<CachedCookie> {
@@ -124,9 +152,11 @@ pub fn inject_cookies_into_ytm<R: Runtime>(
     };
     let mut injected = false;
     for c in cookies {
-        if let Some(cookie) = build_webview_cookie(c) {
-            if ytm.set_cookie(cookie).is_ok() {
-                injected = true;
+        for domain in target_domains_for_webview2(&c.domain, &c.name) {
+            if let Some(cookie) = build_webview_cookie_for_domain(c, &domain) {
+                if ytm.set_cookie(cookie).is_ok() {
+                    injected = true;
+                }
             }
         }
     }
@@ -495,6 +525,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn expands_wildcard_youtube_and_google_domains_for_webview2() {
+        assert_eq!(
+            target_domains_for_webview2(".youtube.com", "SAPISID"),
+            vec!["music.youtube.com", "youtube.com"]
+        );
+        assert_eq!(
+            target_domains_for_webview2(".google.com", "SID"),
+            vec!["accounts.google.com", "google.com"]
+        );
+        assert_eq!(
+            target_domains_for_webview2("music.youtube.com", "YSC"),
+            vec!["music.youtube.com"]
+        );
+    }
+
+    #[test]
     fn builds_persistent_google_cookie_with_attributes() {
         let future_ts = (now_unix_secs() + 86_400) as f64;
         let cached = CachedCookie {
@@ -511,13 +557,13 @@ mod tests {
         let cookie = build_webview_cookie(&cached).expect("cookie builds");
         assert_eq!(cookie.name(), "__Secure-3PAPISID");
         assert_eq!(cookie.value(), "abc123/XYZ");
-        assert_eq!(cookie.domain(), Some(".youtube.com"));
+        assert_eq!(cookie.domain(), Some("music.youtube.com"));
         assert_eq!(cookie.secure(), Some(true));
         assert!(cookie.max_age().is_some());
     }
 
     #[test]
-    fn host_prefix_cookie_omits_domain() {
+    fn host_prefix_cookie_keeps_exact_host_domain() {
         let cached = CachedCookie {
             name: "__Host-GAPS".to_string(),
             value: "token123".to_string(),
@@ -530,7 +576,7 @@ mod tests {
         };
 
         let cookie = build_webview_cookie(&cached).expect("host cookie builds");
-        assert_eq!(cookie.domain(), None);
+        assert_eq!(cookie.domain(), Some("accounts.google.com"));
         assert_eq!(cookie.secure(), Some(true));
         assert_eq!(cookie.http_only(), Some(true));
     }
