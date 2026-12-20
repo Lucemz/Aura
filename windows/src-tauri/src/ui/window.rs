@@ -172,9 +172,7 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let app_for_ui_events = app.clone();
     ui_window.on_window_event(move |event| {
         if matches!(event, WindowEvent::CloseRequested { .. }) {
-            if let Some(main_win) = app_for_ui_events.get_window("main") {
-                let _ = main_win.close();
-            }
+            app_for_ui_events.exit(0);
         }
     });
 
@@ -186,9 +184,7 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             layout_webviews(&app_for_events);
         }
         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
-            if let Some(ui_win) = app_for_events.get_window("ui-window") {
-                let _ = ui_win.close();
-            }
+            app_for_events.exit(0);
         }
         _ => {}
     });

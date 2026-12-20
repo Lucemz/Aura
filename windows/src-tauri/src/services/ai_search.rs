@@ -1540,12 +1540,10 @@ async fn fetch_from_pollinations(
     for (endpoint, attempt_model) in attempts {
         let payload = json!({
             "model": attempt_model,
-            "max_tokens": 2048,
             "messages": [
                 { "role": "system", "content": system_instruction() },
                 { "role": "user", "content": prompt }
-            ],
-            "temperature": 0.7
+            ]
         });
 
         let start = Instant::now();

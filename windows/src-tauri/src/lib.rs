@@ -40,9 +40,7 @@ fn window_toggle_maximize<R: Runtime>(
 #[tauri::command]
 fn window_close<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<(), String> {
     ensure_ui_webview(&webview)?;
-    if let Some(win) = app.get_window("main") {
-        let _ = win.close();
-    }
+    app.exit(0);
     Ok(())
 }
 
