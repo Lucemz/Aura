@@ -61,6 +61,7 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
 
   return (
     <header
+      data-aura-drag-region="true"
       className={`h-10 bg-[#0a0a0a] border-b border-[color:var(--aura-accent)] flex items-center justify-between flex-shrink-0 relative z-50 ${
         isRightWindowControls ? 'pl-3 pr-1.5' : 'pl-20 pr-3'
       }`}
@@ -68,6 +69,7 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
     >
       {/* Left Navigation Controls for YouTube Music */}
       <div
+        data-aura-no-drag="true"
         className="flex items-center gap-1"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
@@ -96,6 +98,7 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
 
       {/* Right Value-Added Controls: AI Search, MiniPlayer & Settings */}
       <div
+        data-aura-no-drag="true"
         className="flex items-center gap-2 relative"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >

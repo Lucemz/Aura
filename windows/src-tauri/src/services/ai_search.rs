@@ -77,7 +77,7 @@ fn today_key() -> String {
 
 pub fn detect_provider(api_key: &str) -> &'static str {
     let trimmed = api_key.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.starts_with("pk_") || trimmed.starts_with("sk_") {
         return "pollinations";
     }
     if trimmed.starts_with("AIza") || trimmed.starts_with("AQ.") {
@@ -261,7 +261,7 @@ pub async fn fetch_available_models(
             )
             .await
         }
-        _ => fetch_pollinations_models(client).await,
+        _ => fetch_pollinations_models(client, &trimmed).await,
     };
 
     if discovered.is_empty() {
@@ -584,45 +584,62 @@ async fn fetch_anthropic_models(client: &reqwest::Client, api_key: &str) -> Vec<
     results
 }
 
-async fn fetch_pollinations_models(client: &reqwest::Client) -> Vec<DynamicModelInfo> {
-    let Ok(resp) = client
-        .get("https://text.pollinations.ai/models")
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(list) = resp.json::<Vec<Value>>().await else {
-        return Vec::new();
+async fn fetch_pollinations_models(client: &reqwest::Client, api_key: &str) -> Vec<DynamicModelInfo> {
+    let endpoints = if !api_key.is_empty() {
+        [
+            "https://gen.pollinations.ai/text/models",
+            "https://text.pollinations.ai/models",
+        ]
+    } else {
+        [
+            "https://text.pollinations.ai/models",
+            "https://gen.pollinations.ai/text/models",
+        ]
     };
 
-    let mut results = Vec::new();
-    for item in list {
-        let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+    for endpoint in endpoints {
+        let mut req = client.get(endpoint).timeout(Duration::from_secs(6));
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        let Ok(resp) = req.send().await else {
             continue;
         };
-        let desc = item
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or(name);
-        let reasoning = item
-            .get("reasoning")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        results.push(DynamicModelInfo {
-            id: name.to_string(),
-            display_name: format!("{desc} [{name}]"),
-            provider: "pollinations".to_string(),
-            input_token_limit: 32_768,
-            output_token_limit: 4_096,
-            supports_thinking: reasoning,
-        });
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(list) = resp.json::<Vec<Value>>().await else {
+            continue;
+        };
+
+        let mut results = Vec::new();
+        for item in list {
+            let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let desc = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or(name);
+            let reasoning = item
+                .get("reasoning")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            results.push(DynamicModelInfo {
+                id: name.to_string(),
+                display_name: format!("{desc} [{name}]"),
+                provider: "pollinations".to_string(),
+                input_token_limit: 32_768,
+                output_token_limit: 4_096,
+                supports_thinking: reasoning,
+            });
+        }
+        if !results.is_empty() {
+            return results;
+        }
     }
-    results
+
+    Vec::new()
 }
 
 async fn fetch_openrouter_key_info(client: &reqwest::Client, api_key: &str) -> Option<Value> {
@@ -985,7 +1002,7 @@ pub async fn recommend_songs<R: Runtime>(
             )
             .await
         }
-        _ => fetch_from_pollinations(client, clean_prompt, &active_model_id).await,
+        _ => fetch_from_pollinations(client, clean_prompt, &active_model_id, &api_key).await,
     };
 
     let Some(raw_suggestions) = songs_opt.filter(|s| !s.is_empty()) else {
@@ -1003,12 +1020,18 @@ pub async fn recommend_songs<R: Runtime>(
 
     record_telemetry(&active_model_id, &provider, &telemetry);
 
+    let search_futures = raw_suggestions
+        .into_iter()
+        .take(8)
+        .filter(|item| !item.title.is_empty())
+        .map(|item| async move {
+            let matched = ytm::search_track(app, &item.title, &item.artist).await;
+            (item, matched)
+        });
+
     let mut resolved_songs = Vec::new();
-    for item in raw_suggestions.into_iter().take(8) {
-        if item.title.is_empty() {
-            continue;
-        }
-        if let Some(matched) = ytm::search_track(app, &item.title, &item.artist).await {
+    for (item, matched_opt) in futures_util::future::join_all(search_futures).await {
+        if let Some(matched) = matched_opt {
             if let Some(video_id) = matched
                 .get("videoId")
                 .and_then(|v| v.as_str())
@@ -1031,6 +1054,23 @@ pub async fn recommend_songs<R: Runtime>(
     }
 
     let updated_status = get_ai_status(client, state).await;
+    if resolved_songs.is_empty() {
+        let err_msg = if config::is_spanish_system() {
+            "La IA generó recomendaciones, pero no se pudieron resolver en YouTube Music."
+        } else {
+            "AI generated recommendations, but none could be matched on YouTube Music."
+        };
+        return json!({
+            "ok": false,
+            "error": err_msg,
+            "provider": provider,
+            "model": active_model_id,
+            "tokensUsed": telemetry.total_tokens,
+            "songs": [],
+            "status": updated_status
+        });
+    }
+
     json!({
         "ok": true,
         "provider": provider,
@@ -1229,15 +1269,33 @@ async fn fetch_from_openai_compatible(
         );
     }
 
-    let payload = json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system_instruction() },
-            { "role": "user", "content": prompt }
-        ],
-        "temperature": 0.7,
-        "max_tokens": 2048
-    });
+    let lower_model = model.to_lowercase();
+    let uses_reasoning_params = endpoint.contains("api.openai.com")
+        && (lower_model.starts_with("o1")
+            || lower_model.starts_with("o3")
+            || lower_model.starts_with("o4")
+            || lower_model.starts_with("gpt-5"));
+
+    let payload = if uses_reasoning_params {
+        json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": system_instruction() },
+                { "role": "user", "content": prompt }
+            ],
+            "max_completion_tokens": 2048
+        })
+    } else {
+        json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": system_instruction() },
+                { "role": "user", "content": prompt }
+            ],
+            "temperature": 0.7,
+            "max_tokens": 2048
+        })
+    };
 
     let start = Instant::now();
     let Ok(resp) = client
@@ -1452,6 +1510,7 @@ async fn fetch_from_pollinations(
     client: &reqwest::Client,
     prompt: &str,
     model: &str,
+    api_key: &str,
 ) -> (Option<Vec<SongSuggestion>>, ApiCallTelemetry, Option<String>) {
     let mut telemetry = ApiCallTelemetry::default();
     let is_es = config::is_spanish_system();
@@ -1461,102 +1520,139 @@ async fn fetch_from_pollinations(
         model
     };
 
-    let payload = json!({
-        "model": target_model,
-        "reasoning_effort": "low",
-        "max_tokens": 2048,
-        "messages": [
-            { "role": "system", "content": system_instruction() },
-            { "role": "user", "content": prompt }
-        ],
-        "temperature": 0.7
-    });
+    let attempts: Vec<(&str, &str)> = if !api_key.is_empty() {
+        vec![
+            ("https://gen.pollinations.ai/v1/chat/completions", target_model),
+            ("https://gen.pollinations.ai/v1/chat/completions", "openai"),
+            ("https://text.pollinations.ai/openai", target_model),
+        ]
+    } else {
+        vec![
+            ("https://text.pollinations.ai/openai", target_model),
+            ("https://text.pollinations.ai/openai", "openai"),
+            ("https://gen.pollinations.ai/v1/chat/completions", "openai"),
+        ]
+    };
 
-    let start = Instant::now();
-    let Ok(resp) = client
-        .post("https://text.pollinations.ai/openai")
-        .timeout(Duration::from_secs(25))
-        .json(&payload)
-        .send()
-        .await
-    else {
-        return (
-            None,
-            telemetry,
-            Some(
+    let mut last_error: Option<String> = None;
+    let mut saw_auth_or_legacy_block = false;
+
+    for (endpoint, attempt_model) in attempts {
+        let payload = json!({
+            "model": attempt_model,
+            "max_tokens": 2048,
+            "messages": [
+                { "role": "system", "content": system_instruction() },
+                { "role": "user", "content": prompt }
+            ],
+            "temperature": 0.7
+        });
+
+        let start = Instant::now();
+        let mut req = client
+            .post(endpoint)
+            .timeout(Duration::from_secs(20))
+            .json(&payload);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+
+        let Ok(resp) = req.send().await else {
+            last_error = Some(
                 if is_es {
                     "El servidor gratuito de IA no respondió."
                 } else {
                     "Free AI server did not respond."
                 }
                 .to_string(),
-            ),
-        );
-    };
+            );
+            continue;
+        };
 
-    telemetry.latency_ms = start.elapsed().as_millis() as u64;
-    let status_code = resp.status();
-    let headers = resp.headers().clone();
+        telemetry.latency_ms = start.elapsed().as_millis() as u64;
+        let status_code = resp.status();
+        let headers = resp.headers().clone();
 
-    let root = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
-    if !status_code.is_success() {
-        let api_err = root
-            .pointer("/error/message")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("HTTP {}", status_code.as_u16()));
-        return (None, telemetry, Some(api_err));
-    }
-
-    let usage = root.get("usage");
-    telemetry.prompt_tokens = usage
-        .and_then(|u| u.get("prompt_tokens"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| header_u64(&headers, "x-usage-prompt-text-tokens"))
-        .unwrap_or(0);
-    telemetry.completion_tokens = usage
-        .and_then(|u| u.get("completion_tokens"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| header_u64(&headers, "x-usage-completion-text-tokens"))
-        .unwrap_or(0);
-    telemetry.total_tokens = usage
-        .and_then(|u| u.get("total_tokens"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| header_u64(&headers, "x-usage-total-tokens"))
-        .unwrap_or(0);
-    telemetry.service_tier = root
-        .get("user_tier")
-        .and_then(|v| v.as_str())
-        .unwrap_or("anonymous")
-        .to_string();
-    telemetry.model_version = header_str(&headers, "x-model-used")
-        .or_else(|| {
-            root.get("model")
+        let root = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+        if !status_code.is_success() {
+            let code = status_code.as_u16();
+            if matches!(code, 401 | 402 | 403 | 404 | 410 | 429) {
+                saw_auth_or_legacy_block = true;
+            }
+            let api_err = root
+                .pointer("/error/message")
+                .or_else(|| root.get("error"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
-        })
-        .unwrap_or_else(|| target_model.to_string());
+                .unwrap_or_else(|| format!("HTTP {code}"));
+            last_error = Some(api_err);
+            continue;
+        }
 
-    let content = root
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+        let usage = root.get("usage");
+        telemetry.prompt_tokens = usage
+            .and_then(|u| u.get("prompt_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| header_u64(&headers, "x-usage-prompt-text-tokens"))
+            .unwrap_or(0);
+        telemetry.completion_tokens = usage
+            .and_then(|u| u.get("completion_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| header_u64(&headers, "x-usage-completion-text-tokens"))
+            .unwrap_or(0);
+        telemetry.total_tokens = usage
+            .and_then(|u| u.get("total_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| header_u64(&headers, "x-usage-total-tokens"))
+            .unwrap_or(telemetry.prompt_tokens + telemetry.completion_tokens);
+        telemetry.service_tier = root
+            .get("user_tier")
+            .and_then(|v| v.as_str())
+            .unwrap_or(if api_key.is_empty() { "anonymous" } else { "api-key" })
+            .to_string();
+        telemetry.model_version = header_str(&headers, "x-model-used")
+            .or_else(|| {
+                root.get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| attempt_model.to_string());
 
-    match parse_song_array_json(content) {
-        Some(songs) => (Some(songs), telemetry, None),
-        None => (
+        let content = root
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        if let Some(songs) = parse_song_array_json(content) {
+            return (Some(songs), telemetry, None);
+        }
+
+        last_error = Some(
+            if is_es {
+                "No se pudo interpretar la respuesta de la IA."
+            } else {
+                "Could not parse AI response."
+            }
+            .to_string(),
+        );
+    }
+
+    if api_key.is_empty() && saw_auth_or_legacy_block {
+        return (
             None,
             telemetry,
             Some(
                 if is_es {
-                    "No se pudo interpretar la respuesta de la IA."
+                    "El servidor gratuito sin clave no está disponible ahora. Agrega una API Key (Gemini, Groq, OpenAI, OpenRouter o Pollinations) en Ajustes → Motor IA."
                 } else {
-                    "Could not parse AI response."
+                    "The free keyless AI endpoint is currently unavailable. Add an API Key (Gemini, Groq, OpenAI, OpenRouter, or Pollinations) in Settings → AI Engine."
                 }
                 .to_string(),
             ),
-        ),
+        );
     }
+
+    (None, telemetry, last_error)
 }
 
 pub fn parse_song_array_json(raw_text: &str) -> Option<Vec<SongSuggestion>> {
@@ -1610,6 +1706,8 @@ mod tests {
     #[test]
     fn detects_all_supported_providers() {
         assert_eq!(detect_provider(""), "pollinations");
+        assert_eq!(detect_provider("pk_test123"), "pollinations");
+        assert_eq!(detect_provider("sk_test123"), "pollinations");
         assert_eq!(detect_provider("AIzaSyTest123"), "gemini");
         assert_eq!(detect_provider("AQ.Test123"), "gemini");
         assert_eq!(detect_provider("gsk_abc123"), "groq");

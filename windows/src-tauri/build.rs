@@ -1,3 +1,38 @@
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "window_minimize",
+                "window_toggle_maximize",
+                "window_close",
+                "start_window_drag",
+                "set_overlay_expanded",
+                "webview_go_back",
+                "webview_go_forward",
+                "webview_reload",
+                "webview_load_url",
+                "webview_eval_js",
+                "ytm_eval_callback",
+                "get_youtube_session",
+                "get_user_profile",
+                "get_sapisid_auth_header",
+                "open_google_login",
+                "logout",
+                "connect_spotify",
+                "get_cached_spotify",
+                "get_spotify_playlist_tracks",
+                "parse_external_music_url",
+                "search_youtube_music_track",
+                "play_youtube_music_video",
+                "ai_recommend_songs",
+                "get_ai_api_key",
+                "set_ai_api_key",
+                "get_ai_status",
+                "save_ai_config",
+                "toggle_mini_player",
+                "is_mini_player",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }

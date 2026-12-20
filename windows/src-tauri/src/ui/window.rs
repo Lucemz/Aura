@@ -93,8 +93,10 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             let url_str = url.as_str();
             let is_explicit_login = (url_str.contains("accounts.google.com/v3/signin")
                 || url_str.contains("accounts.google.com/ServiceLogin"))
-                && !url_str.contains("passive=true")
-                && !url_str.contains("RotateCookies");
+                && !url_str.contains("RotateCookies")
+                && (!url_str.contains("passive=true")
+                    || url_str.contains("feature=sign_in_button")
+                    || url_str.contains("ltmpl=music"));
             if is_explicit_login {
                 let handle = app_for_nav.clone();
                 tauri::async_runtime::spawn(async move {
@@ -120,18 +122,40 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ytm_builder = ytm_builder.additional_browser_args(config::WEBVIEW2_LOW_RAM_ARGS);
     }
 
-    // 1. Bottom WebView: YouTube Music
+    // 1. Main window hosts the embedded YouTube Music webview
     main_window.add_child(
         ytm_builder,
         LogicalPosition::new(0.0, TOP_BAR_HEIGHT),
         LogicalSize::new(initial_width, (initial_height - TOP_BAR_HEIGHT).max(0.0)),
     )?;
 
+    // 2. Owned transparent overlay window for the React TopBar, Settings popover, and Modals.
+    // On Windows, sibling WS_CHILD WebView2 HWNDs cannot alpha-composite over one another;
+    // hosting the UI webview inside a DWM-composited owned window guarantees true transparency
+    // and strict top Z-order above YouTube Music at all times.
+    #[allow(unused_mut)]
+    let mut ui_win_builder = WindowBuilder::new(app, "ui-window")
+        .title("Aura")
+        .inner_size(initial_width, TOP_BAR_HEIGHT)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false);
+
+    #[cfg(target_os = "windows")]
+    {
+        ui_win_builder = ui_win_builder.owner(&main_window)?;
+    }
+
+    let ui_window = ui_win_builder.build()?;
+
     #[allow(unused_mut)]
     let mut ui_builder = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
         .data_directory(shared_data_dir)
         .user_agent(WINDOWS_EDGE_USER_AGENT)
         .transparent(true)
+        .auto_resize()
         .initialization_script(UI_BRIDGE_INJECTION_JS);
 
     #[cfg(target_os = "windows")]
@@ -139,21 +163,34 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ui_builder = ui_builder.additional_browser_args(config::WEBVIEW2_LOW_RAM_ARGS);
     }
 
-    // 2. Top WebView: React TopBar + Transparent Modals/Settings Overlay
-    main_window.add_child(
+    ui_window.add_child(
         ui_builder,
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(initial_width, TOP_BAR_HEIGHT),
     )?;
 
+    let app_for_ui_events = app.clone();
+    ui_window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::CloseRequested { .. }) {
+            if let Some(main_win) = app_for_ui_events.get_window("main") {
+                let _ = main_win.close();
+            }
+        }
+    });
+
     let app_for_events = app.clone();
-    main_window.on_window_event(move |event| {
-        if matches!(
-            event,
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-        ) {
+    main_window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_)
+        | WindowEvent::Moved(_)
+        | WindowEvent::ScaleFactorChanged { .. } => {
             layout_webviews(&app_for_events);
         }
+        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+            if let Some(ui_win) = app_for_events.get_window("ui-window") {
+                let _ = ui_win.close();
+            }
+        }
+        _ => {}
     });
 
     layout_webviews(app);
@@ -183,9 +220,15 @@ pub fn layout_webviews<R: Runtime>(app: &AppHandle<R>) {
     let Some(main_window) = app.get_window("main") else {
         return;
     };
+    if main_window.is_minimized().unwrap_or(false) {
+        return;
+    }
     let Ok(inner_size) = main_window.inner_size() else {
         return;
     };
+    if inner_size.width == 0 || inner_size.height == 0 {
+        return;
+    }
     let scale = main_window.scale_factor().unwrap_or(1.0);
     let logical_w = inner_size.width as f64 / scale;
     let logical_h = inner_size.height as f64 / scale;
@@ -205,6 +248,18 @@ pub fn layout_webviews<R: Runtime>(app: &AppHandle<R>) {
         ));
     }
 
+    if let Some(ui_window) = app.get_window("ui-window") {
+        let overlay_h_px = if expanded {
+            inner_size.height
+        } else {
+            (TOP_BAR_HEIGHT * scale).round().max(1.0) as u32
+        };
+        if let Ok(inner_pos) = main_window.inner_position() {
+            let _ = ui_window.set_position(inner_pos);
+        }
+        let _ = ui_window.set_size(PhysicalSize::new(inner_size.width, overlay_h_px));
+    }
+
     if let Some(ui) = app.get_webview("ui") {
         let _ = ui.set_position(LogicalPosition::new(0.0, 0.0));
         let overlay_h = if expanded { logical_h } else { TOP_BAR_HEIGHT };
@@ -220,6 +275,11 @@ pub fn set_overlay_expanded<R: Runtime>(app: &AppHandle<R>, expanded: bool) {
         *guard = expanded;
     }
     layout_webviews(app);
+    if expanded {
+        if let Some(ui_window) = app.get_window("ui-window") {
+            let _ = ui_window.set_focus();
+        }
+    }
 }
 
 pub fn toggle_mini_player<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -250,6 +310,9 @@ pub fn toggle_mini_player<R: Runtime>(app: &AppHandle<R>) -> bool {
 
         let _ = main_window.unmaximize();
         let _ = main_window.set_always_on_top(true);
+        if let Some(ui_window) = app.get_window("ui-window") {
+            let _ = ui_window.set_always_on_top(true);
+        }
 
         let scale = main_window.scale_factor().unwrap_or(1.0);
         let target_w = (420.0 * scale).round() as i32;
@@ -265,6 +328,9 @@ pub fn toggle_mini_player<R: Runtime>(app: &AppHandle<R>) -> bool {
         *is_mini = true;
     } else {
         let _ = main_window.set_always_on_top(false);
+        if let Some(ui_window) = app.get_window("ui-window") {
+            let _ = ui_window.set_always_on_top(false);
+        }
         if let Ok(prev_guard) = state.previous_bounds.lock() {
             if let Some(prev) = *prev_guard {
                 let (clamped_x, clamped_y, clamped_w, clamped_h) = clamp_bounds_to_monitor(

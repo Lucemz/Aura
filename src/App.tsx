@@ -34,10 +34,24 @@ export const App: React.FC = () => {
   );
   const overlayExpanded = isImporterOpen || isSettingsOpen || isAISearchOpen;
 
-  // Notify native macOS WKWebView host when a modal/popover is open so overlay expands/shrinks
+  // Notify native host when a modal/popover is open so overlay expands/shrinks
   useEffect(() => {
     window.auraAPI?.setOverlayExpanded?.(overlayExpanded);
   }, [overlayExpanded]);
+
+  // Close active popover/modal when pressing Escape
+  useEffect(() => {
+    if (!overlayExpanded) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (isAISearchOpen) setIsAISearchOpen(false);
+        else if (isImporterOpen) setIsImporterOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [overlayExpanded, isSettingsOpen, isAISearchOpen, isImporterOpen]);
 
   useEffect(() => {
     const api = window.auraAPI;
@@ -108,11 +122,22 @@ export const App: React.FC = () => {
   };
 
   const handleOpenGoogleLogin = async () => {
-    await window.auraAPI?.openGoogleLogin();
+    try {
+      const ok = await window.auraAPI?.openGoogleLogin();
+      if (ok) {
+        const loggedIn = await window.auraAPI?.getYouTubeSession();
+        if (loggedIn) {
+          setYtmProfile((prev) => ({ ...prev, loggedIn: true }));
+        }
+      }
+    } catch {}
   };
 
   const handleLogout = async () => {
-    await window.auraAPI?.logout();
+    try {
+      await window.auraAPI?.logout();
+      setYtmProfile({ loggedIn: false });
+    } catch {}
   };
 
   return (

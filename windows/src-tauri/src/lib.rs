@@ -50,6 +50,7 @@ fn window_close<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<()
 fn start_window_drag<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<(), String> {
     ensure_ui_webview(&webview)?;
     if let Some(win) = app.get_window("main") {
+        let _ = win.set_focus();
         let _ = win.start_dragging();
     }
     Ok(())
@@ -138,7 +139,7 @@ fn ytm_eval_callback<R: Runtime>(
 }
 
 #[tauri::command]
-fn get_youtube_session<R: Runtime>(
+async fn get_youtube_session<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
 ) -> Result<bool, String> {
@@ -165,7 +166,7 @@ async fn get_user_profile<R: Runtime>(
 }
 
 #[tauri::command]
-fn get_sapisid_auth_header<R: Runtime>(
+async fn get_sapisid_auth_header<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
 ) -> Result<Option<String>, String> {
@@ -183,7 +184,7 @@ async fn open_google_login<R: Runtime>(
 }
 
 #[tauri::command]
-fn logout<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<bool, String> {
+async fn logout<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<bool, String> {
     ensure_ui_webview(&webview)?;
     google_auth::clear_youtube_session(&app);
     Ok(true)

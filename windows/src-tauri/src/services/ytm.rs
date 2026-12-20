@@ -1,10 +1,11 @@
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, Runtime, Url};
 use tokio::sync::oneshot;
 
-use crate::core::config::YOUTUBE_MUSIC_HOME_URL;
+use crate::core::config::{self, WINDOWS_EDGE_USER_AGENT, YOUTUBE_MUSIC_HOME_URL};
 use crate::core::crypto;
 use crate::ui::window::AppState;
 
@@ -82,12 +83,148 @@ pub fn resolve_eval_callback<R: Runtime>(app: &AppHandle<R>, req_id: &str, resul
     }
 }
 
-/// Searches YouTube Music's InnerTube API inside the live `ytm` webview for a matching track.
+pub fn extract_track_from_search_json(data: &Value, req_title: &str, req_artist: &str) -> Option<Value> {
+    let sections = data
+        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+
+    if let Some(sections) = sections {
+        for sec in sections {
+            let Some(items) = sec
+                .pointer("/musicShelfRenderer/contents")
+                .and_then(|v| v.as_array())
+            else {
+                continue;
+            };
+            for it in items {
+                let Some(item) = it.get("musicResponsiveListItemRenderer") else {
+                    continue;
+                };
+                let video_id = item
+                    .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+                    .or_else(|| item.pointer("/playlistItemData/videoId"))
+                    .or_else(|| item.pointer("/navigationEndpoint/watchEndpoint/videoId"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| is_valid_video_id(s));
+
+                if let Some(vid) = video_id {
+                    let matched_title = item
+                        .pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(req_title);
+                    let matched_artist = item
+                        .pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs")
+                        .and_then(|v| v.as_array())
+                        .map(|runs| {
+                            runs.iter()
+                                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("")
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| req_artist.to_string());
+                    let thumb = item
+                        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.last())
+                        .and_then(|t| t.get("url"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
+
+                    return Some(json!({
+                        "videoId": vid,
+                        "title": matched_title,
+                        "artist": matched_artist,
+                        "thumbnail": thumb
+                    }));
+                }
+            }
+        }
+    }
+
+    if let Ok(raw) = serde_json::to_string(data) {
+        if let Ok(re) = Regex::new(r#""videoId"\s*:\s*"([a-zA-Z0-9_-]{11})""#) {
+            if let Some(caps) = re.captures(&raw) {
+                if let Some(vid) = caps.get(1).map(|m| m.as_str()) {
+                    return Some(json!({
+                        "videoId": vid,
+                        "title": req_title,
+                        "artist": req_artist,
+                        "thumbnail": format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                    }));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Fast direct HTTP InnerTube search that works without waiting on webview JS eval.
+pub async fn search_track_http(
+    client: &reqwest::Client,
+    title: &str,
+    artist: &str,
+) -> Option<Value> {
+    let query = format!("{} {}", artist.trim(), title.trim())
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return None;
+    }
+
+    let hl = if config::is_spanish_system() {
+        "es-419"
+    } else {
+        "en"
+    };
+
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20241020.01.00",
+                "hl": hl,
+                "gl": "US"
+            }
+        },
+        "query": query,
+        "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+    });
+
+    let resp = client
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("User-Agent", WINDOWS_EDGE_USER_AGENT)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(10))
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let data: Value = resp.json().await.ok()?;
+    extract_track_from_search_json(&data, title, artist)
+}
+
+/// Searches YouTube Music's InnerTube API (direct HTTP first, with live `ytm` webview fallback).
 pub async fn search_track<R: Runtime>(
     app: &AppHandle<R>,
     title: &str,
     artist: &str,
 ) -> Option<Value> {
+    let client = app.state::<AppState>().http_client.clone();
+    if let Some(hit) = search_track_http(&client, title, artist).await {
+        return Some(hit);
+    }
+
     let query = format!("{} {}", artist.trim(), title.trim())
         .trim()
         .to_string();
@@ -236,5 +373,58 @@ mod tests {
         assert!(!is_valid_video_id("short"));
         assert!(!is_valid_video_id("toolongvideoid123"));
         assert!(!is_valid_video_id("bad!char?12"));
+    }
+
+    #[test]
+    fn extracts_track_from_innertube_search_response() {
+        let payload = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": { "videoId": "dQw4w9WgXcQ" },
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Never Gonna Give You Up" }] }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Rick Astley" }] }
+                                                            }
+                                                        }
+                                                    ],
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [{ "url": "https://img.example/thumb.jpg" }]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let matched = extract_track_from_search_json(&payload, "Fallback", "Artist")
+            .expect("should parse track");
+        assert_eq!(matched["videoId"], "dQw4w9WgXcQ");
+        assert_eq!(matched["title"], "Never Gonna Give You Up");
+        assert_eq!(matched["artist"], "Rick Astley");
+        assert_eq!(matched["thumbnail"], "https://img.example/thumb.jpg");
     }
 }
