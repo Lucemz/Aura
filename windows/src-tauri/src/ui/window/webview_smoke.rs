@@ -1,6 +1,6 @@
 use super::*;
 
-// Run only on a Windows desktop. Both documents are blank and use a disposable profile.
+// Run only on a Windows desktop. Load an offline document with its own origin using disposable profiles.
 #[test]
 #[ignore = "requires a WebView2 runtime and a Windows desktop"]
 fn webview2_session_and_overlay() {
@@ -9,6 +9,17 @@ fn webview2_session_and_overlay() {
     let profile = dir.clone();
     let app = tauri::Builder::default()
         .any_thread()
+        // about:blank can reuse the initial empty document without running startup scripts.
+        .register_uri_scheme_protocol("auratest", |_, _| {
+            tauri::http::Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(
+                    "<!doctype html><title>Aura offline test</title><body></body>"
+                        .as_bytes()
+                        .to_vec(),
+                )
+                .unwrap()
+        })
         .manage(AppState::new())
         .setup(move |app| {
             for (window, view) in [("main", "ytm"), ("ui-window", "ui")] {
@@ -17,8 +28,11 @@ fn webview2_session_and_overlay() {
                     .visible(false)
                     .decorations(false)
                     .build()?;
-                let blank = WebviewUrl::External(Url::parse("about:blank")?);
-                let mut builder = WebviewBuilder::new(view, blank).data_directory(profile.clone());
+                let url =
+                    WebviewUrl::CustomProtocol(Url::parse("auratest://localhost/index.html")?);
+                let mut builder = WebviewBuilder::new(view, url)
+                    .data_directory(profile.clone())
+                    .on_page_load(|view, page| eprintln!("{} {:?}", view.label(), page.event()));
                 if view == "ui" {
                     builder = builder
                         .profile_identifier(*b"aura-ui-profile1")
@@ -33,6 +47,7 @@ fn webview2_session_and_overlay() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let passed = tokio::time::timeout(Duration::from_secs(20), check(&handle)).await;
+                eprintln!("WebView2 check: {passed:?}");
                 handle.exit(if matches!(passed, Ok(Some(()))) { 0 } else { 1 });
             });
             Ok(())
@@ -50,24 +65,33 @@ async fn evaluate(view: &tauri::Webview, script: &str) -> Option<String> {
         let _ = tx.try_send(value);
     })
     .ok()?;
-    let value = rx.recv().await?;
+    let value = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .ok()??;
+    eprintln!("{} response: {value}", view.label());
     serde_json::from_str(&value).ok()
 }
 
 async fn check(app: &AppHandle) -> Option<()> {
     let player = app.get_webview("ytm")?;
     let ui = app.get_webview("ui")?;
-    while evaluate(&ui, "typeof window.auraAPI?.getYouTubeSession")
+    for view in [&ui, &player] {
+        while evaluate(view, "document.title").await.as_deref() != Some("Aura offline test") {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    if evaluate(&ui, "typeof window.auraAPI?.getYouTubeSession")
         .await
         .as_deref()
         != Some("function")
     {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        return None;
     }
     layout_webviews(app);
     let collapsed = ui.size().ok()?;
     set_overlay_expanded(app, true);
     let expanded = ui.size().ok()?;
+    eprintln!("overlay sizes: {collapsed:?} -> {expanded:?}");
     if expanded.height <= collapsed.height || expanded.width != collapsed.width {
         return None;
     }
