@@ -174,7 +174,7 @@ final class AppleMusicService {
         return []
     }
 
-    private func runJXA(script: String) async -> String? {
+    func runJXA(script: String) async -> String? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
@@ -187,8 +187,18 @@ final class AppleMusicService {
 
                 do {
                     try proc.run()
-                    proc.waitUntilExit()
+                    let timeout = DispatchWorkItem {
+                        if proc.isRunning { proc.terminate() }
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: timeout)
+                    defer { timeout.cancel() }
+                    // Drain stdout before waiting. A large library can fill the pipe.
                     let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
                     let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     continuation.resume(returning: str)
                 } catch {

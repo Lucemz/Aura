@@ -1,7 +1,7 @@
 /// Static branding and tactile player enhancements injected into the YouTube Music webview.
 pub const YOUTUBE_MUSIC_ENHANCER_JS: &str = r###"
 (function() {
-  if (window.__auraWindowsEnhancer) return;
+  if (window !== window.top || location.origin !== "https://music.youtube.com" || window.__auraWindowsEnhancer) return;
   window.__auraWindowsEnhancer = true;
 
   try {
@@ -97,7 +97,7 @@ pub const YOUTUBE_MUSIC_ENHANCER_JS: &str = r###"
 /// Injected into the `ui` webview at document start to expose `window.auraAPI` over Tauri IPC.
 pub const UI_BRIDGE_INJECTION_JS: &str = r###"
 (function() {
-  if (window.__auraBridgeInstalled) return;
+  if (window !== window.top || window.__auraBridgeInstalled) return;
   window.__auraBridgeInstalled = true;
 
   const authListeners = new Set();
@@ -144,11 +144,11 @@ pub const UI_BRIDGE_INJECTION_JS: &str = r###"
     webviewLoadURL: (url) => {
       invoke('webview_load_url', { url }).catch(() => {});
     },
-    webviewEvalJS: (code) => invoke('webview_eval_js', { code }),
+    playerAction: (action) => invoke('player_action', { action }),
 
     getYouTubeSession: () => invoke('get_youtube_session'),
+    openMusicBrowser: () => invoke('open_music_browser'),
     getUserProfile: () => invoke('get_user_profile'),
-    getSapisidAuthHeader: () => invoke('get_sapisid_auth_header'),
     openGoogleLogin: () => invoke('open_google_login'),
     logout: () => invoke('logout'),
     onAuthChanged: (cb) => {
@@ -171,8 +171,6 @@ pub const UI_BRIDGE_INJECTION_JS: &str = r###"
     playYouTubeMusicVideo: (videoId) =>
       invoke('play_youtube_music_video', { videoId }),
     aiRecommendSongs: (prompt) => invoke('ai_recommend_songs', { prompt }),
-    getAiApiKey: () => invoke('get_ai_api_key'),
-    setAiApiKey: (apiKey) => invoke('set_ai_api_key', { apiKey }),
     getAiStatus: () => invoke('get_ai_status'),
     saveAiConfig: (model, apiKey) => invoke('save_ai_config', { model, apiKey }),
 

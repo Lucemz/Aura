@@ -1,4 +1,3 @@
-use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,11 +10,12 @@ use tokio::sync::{oneshot, Mutex, Semaphore};
 use url::Url;
 
 use crate::core::config::{self, spotify as sp_cfg, WINDOWS_EDGE_USER_AGENT};
-use crate::core::crypto;
+use crate::core::{crypto, storage};
 
 #[derive(Default)]
 pub struct SpotifyServiceState {
     pub inner: Mutex<SpotifyInner>,
+    refresh: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -66,7 +66,7 @@ async fn save_token_data(
         expires_at: now_ms() + expires_in_secs * 1000.0,
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
-        config::write_secure_file(&config::spotify_token_file(), &bytes);
+        let _ = storage::write(&config::spotify_token_file(), &bytes);
     }
 }
 
@@ -112,7 +112,8 @@ pub async fn get_valid_token(
     client: &reqwest::Client,
     state: &Arc<SpotifyServiceState>,
 ) -> Option<String> {
-    if let Ok(bytes) = fs::read(config::spotify_token_file()) {
+    let _refresh = state.refresh.lock().await;
+    if let Ok(bytes) = storage::read(&config::spotify_token_file()) {
         if let Ok(stored) = serde_json::from_slice::<StoredToken>(&bytes) {
             {
                 let mut guard = state.inner.lock().await;
@@ -125,11 +126,7 @@ pub async fn get_valid_token(
                 return Some(stored.access_token);
             }
             if !stored.refresh_token.is_empty() {
-                if let Some(refreshed) =
-                    refresh_spotify_token(client, state, &stored.refresh_token).await
-                {
-                    return Some(refreshed);
-                }
+                return refresh_spotify_token(client, state, &stored.refresh_token).await;
             }
         }
     }
@@ -169,25 +166,18 @@ pub async fn query_pathfinder(
         .ok()?;
 
     if resp.status().as_u16() == 401 && !retried {
-        let refresh = {
-            let guard = state.inner.lock().await;
-            guard.refresh_token.clone()
-        };
-        if let Some(r) = refresh {
-            if let Some(new_token) = refresh_spotify_token(client, state, &r).await {
-                return Box::pin(query_pathfinder(
-                    client,
-                    state,
-                    &new_token,
-                    operation_name,
-                    sha256_hash,
-                    variables,
-                    true,
-                ))
-                .await;
+        let next = {
+            let _refresh = state.refresh.lock().await;
+            let (current, refresh) = {
+                let guard = state.inner.lock().await;
+                (guard.access_token.clone(), guard.refresh_token.clone())
+            };
+            match current {
+                Some(new) if new != token => new,
+                _ => refresh_spotify_token(client, state, &refresh?).await?,
             }
-        }
-        return None;
+        };
+        return Box::pin(query_pathfinder(client, state, &next, operation_name, sha256_hash, variables, true)).await;
     }
 
     if !resp.status().is_success() {

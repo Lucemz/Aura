@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Music, Link2, AlertCircle, RefreshCw } from 'lucide-react';
 import {
   ImportedTrack,
   ImportedPlaylist,
   ProviderLibraryResult,
-  TransferLogItem,
 } from '../../types';
+import { createTransfer, runTransfer, Transfer } from '../../features/importer/transfer';
+import { playerAction } from '../../services/ytmBridgeService';
 import { TransferProgressView } from './TransferProgressView';
 import { SpotifyLibraryView } from './SpotifyLibraryView';
 import { AppleMusicLibraryView } from './AppleMusicLibraryView';
@@ -18,12 +19,6 @@ interface MusicImporterModalProps {
   ytmLoggedIn: boolean;
   onOpenGoogleLogin: () => void;
   onNavigateIframe: (url: string) => void;
-  onLikeTrackInWebview: (videoId: string) => Promise<boolean>;
-  onCreatePlaylistInWebview: (
-    title: string,
-    description: string,
-    videoIds: string[]
-  ) => Promise<string | null>;
 }
 
 export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
@@ -32,8 +27,6 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
   ytmLoggedIn,
   onOpenGoogleLogin,
   onNavigateIframe,
-  onLikeTrackInWebview,
-  onCreatePlaylistInWebview,
 }) => {
   const { t } = useI18n();
   const supportsAppleMusic = window.auraAPI?.capabilities?.appleMusicLocal !== false;
@@ -64,14 +57,37 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
   const selectedTrackIndices = selectionByTab[sourceTab];
 
   // Transfer Progress State
-  const [isTransferring, setIsTransferring] = useState(false);
-  const [transferDestination, setTransferDestination] = useState<'likes' | 'playlist'>('likes');
+  const [job, setJob] = useState<Transfer | null>(null);
   const [customPlaylistName, setCustomPlaylistName] = useState('');
-  const [transferLogs, setTransferLogs] = useState<TransferLogItem[]>([]);
   const [transferDone, setTransferDone] = useState(false);
   const [wasCancelled, setWasCancelled] = useState(false);
-  const [createdPlaylistId, setCreatedPlaylistId] = useState<string | null>(null);
-  const cancelTransferRef = useRef(false);
+  const current = useRef<AbortController | null>(null);
+  const requestId = useRef(0);
+  const cachedLibrary = useRef<Promise<ProviderLibraryResult> | null>(null);
+
+  const handleCloseModal = useCallback(() => {
+    requestId.current++;
+    current.current?.abort();
+    onClose();
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') handleCloseModal();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isOpen, handleCloseModal]);
+
+  useEffect(() => {
+    setIsConnecting(false);
+    setIsParsingUrl(false);
+    return () => {
+      requestId.current++;
+      current.current?.abort();
+    };
+  }, [isOpen, sourceTab, ytmLoggedIn]);
 
   const setTabSelection = (tab: 'spotify' | 'apple' | 'url', next: Set<number>) => {
     setSelectionByTab((prev) => ({ ...prev, [tab]: next }));
@@ -79,12 +95,15 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
 
   // Automatically load cached Spotify library when modal opens
   useEffect(() => {
-    if (!isOpen || spotifyData) return;
+    if (!isOpen || spotifyData || sourceTab !== 'spotify' || job) return;
     let cancelled = false;
     (async () => {
       try {
         setIsConnecting(true);
-        const cached = await window.auraAPI?.getCachedSpotify();
+        cachedLibrary.current ??= window.auraAPI?.getCachedSpotify().finally(() => {
+          cachedLibrary.current = null;
+        }) ?? null;
+        const cached = await cachedLibrary.current;
         if (!cancelled && cached && cached.ok) {
           setSpotifyData(cached);
           setTabSelection('spotify', new Set((cached.likedSongs || []).map((_, idx) => idx)));
@@ -98,22 +117,17 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, spotifyData]);
+  }, [isOpen, spotifyData, sourceTab, ytmLoggedIn, job]);
 
   if (!isOpen) return null;
 
-  const handleCloseModal = () => {
-    if (isTransferring && !transferDone) {
-      cancelTransferRef.current = true;
-    }
-    onClose();
-  };
-
   const handleConnectSpotify = async (forceReauth = false) => {
+    const request = ++requestId.current;
     setStatusError(null);
     setIsConnecting(true);
     try {
       const res = await window.auraAPI?.connectSpotify(forceReauth);
+      if (request !== requestId.current) return;
       if (res && res.ok) {
         setSpotifyData(res);
         setTabSelection('spotify', new Set((res.likedSongs || []).map((_, idx) => idx)));
@@ -121,17 +135,20 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
         setStatusError(res?.error || t.importer.errorSpotifyAuth);
       }
     } catch (err: any) {
+      if (request !== requestId.current) return;
       setStatusError(err.message || t.importer.errorSpotifyAuth);
     } finally {
-      setIsConnecting(false);
+      if (request === requestId.current) setIsConnecting(false);
     }
   };
 
   const handleConnectAppleMusic = async () => {
+    const request = ++requestId.current;
     setStatusError(null);
     setIsConnecting(true);
     try {
       const res = await window.auraAPI?.connectAppleMusic();
+      if (request !== requestId.current) return;
       if (res && res.ok) {
         setAppleData(res);
         setTabSelection('apple', new Set((res.likedSongs || []).map((_, idx) => idx)));
@@ -139,19 +156,22 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
         setStatusError(res?.error || t.importer.errorAppleConnect);
       }
     } catch (err: any) {
+      if (request !== requestId.current) return;
       setStatusError(err.message || t.importer.errorAppleConnect);
     } finally {
-      setIsConnecting(false);
+      if (request === requestId.current) setIsConnecting(false);
     }
   };
 
   const handleParseUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!urlInput.trim()) return;
+    const request = ++requestId.current;
     setStatusError(null);
     setIsParsingUrl(true);
     try {
       const res = await window.auraAPI?.parseExternalMusicUrl(urlInput.trim());
+      if (request !== requestId.current) return;
       if (res && res.ok && res.tracks && res.tracks.length > 0) {
         setUrlParsedData({
           title: res.title || 'Spotify Playlist',
@@ -163,9 +183,10 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
         setStatusError(res?.error || t.importer.errorNoTracksUrl);
       }
     } catch (err: any) {
+      if (request !== requestId.current) return;
       setStatusError(err.message || t.importer.errorParseUrl);
     } finally {
-      setIsParsingUrl(false);
+      if (request === requestId.current) setIsParsingUrl(false);
     }
   };
 
@@ -187,106 +208,49 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
     }
   };
 
-  const startTransfer = async (
-    tracksToTransfer: ImportedTrack[],
-    destination: 'likes' | 'playlist',
-    playlistTitle = t.importer.defaultPlaylistName
-  ) => {
-    if (!tracksToTransfer.length) return;
-    cancelTransferRef.current = false;
+  const execute = async (transfer: Transfer) => {
+    const api = window.auraAPI;
+    if (!api || current.current) return;
+    if (!ytmLoggedIn) {
+      setStatusError(t.importer.errorSignInRequired);
+      return;
+    }
+    const controller = new AbortController();
+    current.current = controller;
     setWasCancelled(false);
-    setStatusError(null);
-    setIsTransferring(true);
     setTransferDone(false);
-    setCreatedPlaylistId(null);
-    setTransferDestination(destination);
-
-    setTransferLogs(
-      tracksToTransfer.map((tr) => ({
-        title: tr.title,
-        artist: tr.artist,
-        status: 'pending',
-      }))
-    );
-
-    const matchedVideoIds: string[] = [];
-
-    for (let i = 0; i < tracksToTransfer.length; i++) {
-      if (cancelTransferRef.current) break;
-      const track = tracksToTransfer[i];
-
-      setTransferLogs((prev) =>
-        prev.map((item, idx) => (idx === i ? { ...item, status: 'searching' } : item))
-      );
-
-      try {
-        const match = await window.auraAPI?.searchYouTubeMusicTrack(track.title, track.artist);
-        if (cancelTransferRef.current) {
-          setTransferLogs((prev) =>
-            prev.map((item, idx) => (idx === i ? { ...item, status: 'pending' } : item))
-          );
-          break;
-        }
-        if (match && match.videoId) {
-          matchedVideoIds.push(match.videoId);
-
-          if (destination === 'likes') {
-            const likedOk = await onLikeTrackInWebview(match.videoId);
-
-            setTransferLogs((prev) =>
-              prev.map((item, idx) =>
-                idx === i
-                  ? {
-                      ...item,
-                      status: likedOk ? 'synced' : 'failed',
-                      matchedTitle: match.title,
-                      videoId: match.videoId,
-                      error: likedOk ? undefined : t.importer.errorSignInRequired,
-                    }
-                  : item
-              )
-            );
-          } else {
-            setTransferLogs((prev) =>
-              prev.map((item, idx) =>
-                idx === i
-                  ? {
-                      ...item,
-                      status: 'synced',
-                      matchedTitle: match.title,
-                      videoId: match.videoId,
-                    }
-                  : item
-              )
-            );
-          }
-        } else {
-          setTransferLogs((prev) =>
-            prev.map((item, idx) =>
-              idx === i ? { ...item, status: 'failed', error: t.importer.errorNoMatchYtm } : item
-            )
-          );
-        }
-      } catch (e: any) {
-        setTransferLogs((prev) =>
-          prev.map((item, idx) =>
-            idx === i ? { ...item, status: 'failed', error: e.message } : item
-          )
-        );
-      }
+    setStatusError(null);
+    setJob(transfer);
+    let frame = 0;
+    const publish = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setJob({ ...transfer });
+      });
+    };
+    try {
+      await runTransfer(transfer, {
+        search: api.searchYouTubeMusicTrack,
+        write: playerAction,
+      }, controller.signal, publish);
+    } finally {
+      cancelAnimationFrame(frame);
+      current.current = null;
+      setJob({ ...transfer });
+      setWasCancelled(controller.signal.aborted);
+      setTransferDone(true);
     }
+  };
 
-    if (cancelTransferRef.current) {
-      setWasCancelled(true);
-    } else if (destination === 'playlist' && matchedVideoIds.length > 0) {
-      const finalTitle = playlistTitle.trim() || t.importer.defaultPlaylistName;
-      const desc = t.importer.defaultPlaylistDesc;
-
-      const plId = await onCreatePlaylistInWebview(finalTitle, desc, matchedVideoIds);
-      setCreatedPlaylistId(plId);
-    }
-
-    setTransferDone(true);
+  const startTransfer = (
+    tracks: ImportedTrack[],
+    destination: 'likes' | 'playlist',
+    title = t.importer.defaultPlaylistName
+  ) => {
+    if (!tracks.length) return;
+    return execute(createTransfer(tracks, destination,
+      title.trim() || t.importer.defaultPlaylistName, t.importer.defaultPlaylistDesc));
   };
 
   const handleTransferSelectedPlaylist = async (
@@ -295,11 +259,13 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
   ) => {
     setStatusError(null);
     setIsConnecting(true);
+    const request = ++requestId.current;
     try {
       const tracks =
         pl.provider === 'apple'
           ? await window.auraAPI?.getApplePlaylistTracks(pl.id)
           : await window.auraAPI?.getSpotifyPlaylistTracks(pl.id);
+      if (request !== requestId.current) return;
       setIsConnecting(false);
       if (tracks && tracks.length > 0) {
         await startTransfer(tracks, destination, pl.title);
@@ -307,6 +273,7 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
         setStatusError(t.importer.errorNoTracksPlaylist);
       }
     } catch (err: any) {
+      if (request !== requestId.current) return;
       setIsConnecting(false);
       setStatusError(err.message || t.importer.errorFetchPlaylist);
     }
@@ -315,7 +282,7 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
   return (
     <div
       onClick={() => {
-        if (!isTransferring || transferDone) handleCloseModal();
+        if (!job || transferDone) handleCloseModal();
       }}
       className="fixed inset-0 z-50 bg-black/20 flex items-center justify-center p-4"
     >
@@ -355,7 +322,7 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
               <span>{t.importer.loginWarning}</span>
             </div>
             <button
-              onClick={onOpenGoogleLogin}
+              onClick={() => { current.current?.abort(); onOpenGoogleLogin(); }}
               className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs flex-shrink-0 cursor-pointer transition"
             >
               {t.importer.loginButton}
@@ -363,22 +330,17 @@ export const MusicImporterModal: React.FC<MusicImporterModalProps> = ({
           </div>
         )}
 
-        {isTransferring ? (
+        {job ? (
           <TransferProgressView
-            transferLogs={transferLogs}
+            job={job}
             transferDone={transferDone}
-            transferDestination={transferDestination}
-            createdPlaylistId={createdPlaylistId}
             wasCancelled={wasCancelled}
             onCancel={() => {
-              cancelTransferRef.current = true;
+              current.current?.abort();
               setWasCancelled(true);
             }}
-            onReset={() => {
-              setIsTransferring(false);
-              setTransferDone(false);
-              setWasCancelled(false);
-            }}
+            onResume={ytmLoggedIn ? () => void execute(job) : undefined}
+            onReset={() => setJob(null)}
             onNavigateIframe={onNavigateIframe}
             onClose={handleCloseModal}
           />

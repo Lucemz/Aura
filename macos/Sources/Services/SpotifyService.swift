@@ -23,10 +23,21 @@ actor SpotifyService {
     private var activeFinish: (@Sendable ([String: Any]) -> Void)?
     private var activeTimeoutTask: Task<Void, Never>?
     private var oauthGeneration: Int = 0
+    private var refreshTask: Task<String?, Never>?
+
+    private func storedToken() throws -> Data? {
+        let legacy = AppConfig.spotifyTokenFileURL
+        if let data = try SecretStore.spotify.read() { return data }
+        guard let data = try? Data(contentsOf: legacy),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["accessToken"] is String else { return nil }
+        try SecretStore.spotify.write(data)
+        try? FileManager.default.removeItem(at: legacy)
+        return data
+    }
 
     func getValidToken() async -> String? {
-        let fileURL = AppConfig.spotifyTokenFileURL
-        if let data = try? Data(contentsOf: fileURL),
+        if let data = try? storedToken(),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let token = json["accessToken"] as? String
             let refresh = json["refreshToken"] as? String
@@ -38,9 +49,8 @@ actor SpotifyService {
             if let token = token, nowMs < (expiresAt - 60000) {
                 return token
             }
-            if let refresh = refresh, let refreshed = await refreshSpotifyToken(refresh) {
-                return refreshed
-            }
+            guard let refresh, !refresh.isEmpty else { return nil }
+            return await refreshSpotifyToken(refresh)
         }
         return accessToken
     }
@@ -54,11 +64,25 @@ actor SpotifyService {
             "expiresAt": (Date().timeIntervalSince1970 + expiresIn) * 1000,
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
-            AppConfig.writeSecureData(data, to: AppConfig.spotifyTokenFileURL)
+            do {
+                try SecretStore.spotify.write(data)
+                try? FileManager.default.removeItem(at: AppConfig.spotifyTokenFileURL)
+            } catch {
+                NSLog("Aura could not save the Spotify session in Keychain")
+            }
         }
     }
 
     private func refreshSpotifyToken(_ refresh: String) async -> String? {
+        if let refreshTask { return await refreshTask.value }
+        let generation = oauthGeneration
+        let task = Task { await requestNewToken(refresh, generation: generation) }
+        refreshTask = task
+        defer { refreshTask = nil }
+        return await task.value
+    }
+
+    private func requestNewToken(_ refresh: String, generation: Int) async -> String? {
         guard let url = URL(string: "https://accounts.spotify.com/api/token") else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -78,6 +102,7 @@ actor SpotifyService {
               let newToken = json["access_token"] as? String else {
             return nil
         }
+        guard generation == oauthGeneration else { return nil }
         let newRefresh = (json["refresh_token"] as? String) ?? refresh
         let expiresIn = (json["expires_in"] as? Double) ?? 3600
         saveTokenData(accessToken: newToken, refreshToken: newRefresh, expiresIn: expiresIn)
@@ -116,8 +141,15 @@ actor SpotifyService {
             return nil
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 401, !retried {
-            if let refresh = self.refreshToken,
-               let newToken = await refreshSpotifyToken(refresh) {
+            let next: String?
+            if let current = accessToken, current != token {
+                next = current
+            } else if let refreshToken {
+                next = await refreshSpotifyToken(refreshToken)
+            } else {
+                next = nil
+            }
+            if let newToken = next {
                 return await queryPathfinder(
                     token: newToken,
                     operationName: operationName,

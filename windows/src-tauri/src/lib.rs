@@ -100,10 +100,7 @@ fn webview_load_url<R: Runtime>(
 ) -> Result<(), String> {
     ensure_ui_webview(&webview)?;
     let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
-    let host = parsed.host_str().unwrap_or("");
-    if parsed.scheme() != "https"
-        || (!host.ends_with("youtube.com") && !host.ends_with("google.com"))
-    {
+    if !google_auth::is_music(&parsed) {
         return Err("Blocked disallowed URL navigation".to_string());
     }
     if let Some(ytm_wv) = app.get_webview("ytm") {
@@ -113,12 +110,19 @@ fn webview_load_url<R: Runtime>(
 }
 
 #[tauri::command]
-async fn webview_eval_js<R: Runtime>(
+async fn player_action<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
-    code: String,
+    action: Value,
 ) -> Result<Value, String> {
     ensure_ui_webview(&webview)?;
+    let header = match action.get("kind").and_then(Value::as_str) {
+        Some("equalizer") => None,
+        Some("like" | "create" | "append") => google_auth::build_sapisid_hash_header(&app),
+        _ => return Err("Invalid player action".into()),
+    };
+    let script = include_str!("../../../shared/playerAction.js");
+    let code = format!("{}({}, {})", script, action, serde_json::json!(header));
     Ok(ytm::eval_in_ytm(&app, &code).await)
 }
 
@@ -140,9 +144,17 @@ fn ytm_eval_callback<R: Runtime>(
 async fn get_youtube_session<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
-) -> Result<bool, String> {
+) -> Result<&'static str, String> {
     ensure_ui_webview(&webview)?;
-    Ok(google_auth::get_sapisid(&app).is_some())
+    let status = google_auth::session(&app).await;
+    crate::services::session_log::record(status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn open_music_browser<R: Runtime>(webview: Webview<R>) -> Result<(), String> {
+    ensure_ui_webview(&webview)?;
+    open::that(core::config::YOUTUBE_MUSIC_HOME_URL).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -151,7 +163,7 @@ async fn get_user_profile<R: Runtime>(
     webview: Webview<R>,
 ) -> Result<Value, String> {
     ensure_ui_webview(&webview)?;
-    if google_auth::get_sapisid(&app).is_none() {
+    if google_auth::session(&app).await != "active" {
         return Ok(serde_json::json!({ "loggedIn": false }));
     }
     let profile = ytm::fetch_account_profile(&app).await;
@@ -164,28 +176,20 @@ async fn get_user_profile<R: Runtime>(
 }
 
 #[tauri::command]
-async fn get_sapisid_auth_header<R: Runtime>(
-    app: AppHandle<R>,
-    webview: Webview<R>,
-) -> Result<Option<String>, String> {
-    ensure_ui_webview(&webview)?;
-    Ok(google_auth::build_sapisid_hash_header(&app))
-}
-
-#[tauri::command]
 async fn open_google_login<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
 ) -> Result<bool, String> {
     ensure_ui_webview(&webview)?;
+    crate::services::session_log::record("login requested");
     Ok(google_auth::sign_in_to_youtube_music(&app).await)
 }
 
 #[tauri::command]
 async fn logout<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> Result<bool, String> {
     ensure_ui_webview(&webview)?;
-    google_auth::clear_youtube_session(&app);
-    Ok(true)
+    crate::services::session_log::record("logout requested");
+    google_auth::clear_youtube_session(&app).await
 }
 
 #[tauri::command]
@@ -255,29 +259,12 @@ fn play_youtube_music_video<R: Runtime>(
 
 #[tauri::command]
 async fn ai_recommend_songs<R: Runtime>(
-    app: AppHandle<R>,
     webview: Webview<R>,
     state: State<'_, AppState>,
     prompt: String,
 ) -> Result<Value, String> {
     ensure_ui_webview(&webview)?;
-    Ok(ai_search::recommend_songs(&app, &state.http_client, &state.ai_state, &prompt).await)
-}
-
-#[tauri::command]
-fn get_ai_api_key<R: Runtime>(webview: Webview<R>) -> Result<String, String> {
-    ensure_ui_webview(&webview)?;
-    Ok(ai_search::get_api_key())
-}
-
-#[tauri::command]
-async fn set_ai_api_key<R: Runtime>(
-    webview: Webview<R>,
-    state: State<'_, AppState>,
-    api_key: String,
-) -> Result<bool, String> {
-    ensure_ui_webview(&webview)?;
-    Ok(ai_search::set_api_key(&state.ai_state, &api_key).await)
+    Ok(ai_search::recommend_songs(&state.http_client, &state.ai_state, &prompt).await)
 }
 
 #[tauri::command]
@@ -334,11 +321,11 @@ pub fn run() {
             webview_go_forward,
             webview_reload,
             webview_load_url,
-            webview_eval_js,
+            player_action,
             ytm_eval_callback,
             get_youtube_session,
+            open_music_browser,
             get_user_profile,
-            get_sapisid_auth_header,
             open_google_login,
             logout,
             connect_spotify,
@@ -348,8 +335,6 @@ pub fn run() {
             search_youtube_music_track,
             play_youtube_music_video,
             ai_recommend_songs,
-            get_ai_api_key,
-            set_ai_api_key,
             get_ai_status,
             save_ai_config,
             toggle_mini_player,

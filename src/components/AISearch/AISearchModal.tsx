@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Play, Loader2, Heart, Check, AlertCircle } from 'lucide-react';
 import { AISongRecommendation } from '../../types';
+import { resolveSongs } from '../../features/ai-search/resolveSongs';
 import { AISearchIcon } from './AISearchIcon';
 import { useI18n } from '../../i18n';
 
@@ -39,6 +40,12 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
     return () => clearInterval(interval);
   }, [isLoading, t.aiSearch.loadingSteps]);
 
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!isOpen) setIsLoading(false);
+    return () => request.current?.abort();
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -46,6 +53,9 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
     const trimmed = prompt.trim();
     if (!trimmed || isLoading) return;
 
+    const controller = new AbortController();
+    request.current = controller;
+    setSongs([]);
     setIsLoading(true);
     setLoadingStepIdx(0);
     setError(null);
@@ -53,8 +63,11 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
     try {
       if (window.auraAPI?.aiRecommendSongs) {
         const res = await window.auraAPI.aiRecommendSongs(trimmed);
-        if (res.ok && res.songs && res.songs.length > 0) {
-          setSongs(res.songs);
+        if (controller.signal.aborted) return;
+        if (res.ok && res.songs?.length) {
+          const found = await resolveSongs(res.songs, window.auraAPI.searchYouTubeMusicTrack,
+            controller.signal, setSongs);
+          if (!controller.signal.aborted && !found) setError(t.aiSearch.errorEmpty);
         } else {
           setError(res.error || t.aiSearch.errorEmpty);
         }
@@ -62,9 +75,9 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
         setError(t.aiSearch.errorUnavailable);
       }
     } catch {
-      setError(t.aiSearch.errorUnavailable);
+      if (!controller.signal.aborted) setError(t.aiSearch.errorUnavailable);
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) setIsLoading(false);
     }
   };
 
@@ -157,7 +170,7 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
               </div>
             )}
 
-            {isLoading && (
+            {isLoading && !songs.length && (
               <div className="py-9 px-6 flex flex-col items-center justify-center gap-3">
                 <div className="flex items-center gap-2.5 text-white text-[13px] font-medium transition-all duration-300">
                   <Loader2 className="w-4 h-4 animate-spin text-violet-400 flex-shrink-0" />
@@ -188,8 +201,7 @@ export const AISearchModal: React.FC<AISearchModalProps> = ({
               </div>
             )}
 
-            {!isLoading &&
-              songs.map((song) => {
+            {songs.map((song) => {
                 const isPlaying = activeVideoId === song.videoId;
                 const isLiked = likedIds.has(song.videoId);
                 return (

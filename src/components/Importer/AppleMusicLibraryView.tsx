@@ -1,3 +1,4 @@
+import { VirtualList } from './VirtualList';
 import React, { useState } from 'react';
 import {
   Heart,
@@ -167,8 +168,8 @@ export const AppleMusicLibraryView: React.FC<AppleMusicLibraryViewProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-1 border border-white/10 rounded-xl p-2 bg-black/30">
-            {appleData.likedSongs.map((track, idx) => {
+          <VirtualList items={appleData.likedSongs} className="flex-1 overflow-y-auto border border-white/10 rounded-xl p-2 bg-black/30">
+            {(track, idx) => {
               const selected = selectedTrackIndices.has(idx);
               return (
                 <div
@@ -196,8 +197,8 @@ export const AppleMusicLibraryView: React.FC<AppleMusicLibraryViewProps> = ({
                   )}
                 </div>
               );
-            })}
-          </div>
+            }}
+          </VirtualList>
         </div>
       )}
 

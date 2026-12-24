@@ -7,14 +7,14 @@ import {
   ListMusic,
   ExternalLink,
 } from 'lucide-react';
-import { TransferLogItem } from '../../types';
+import { Transfer } from '../../features/importer/transfer';
+import { VirtualList } from './VirtualList';
 import { useI18n } from '../../i18n';
 
 interface TransferProgressViewProps {
-  transferLogs: TransferLogItem[];
+  job: Transfer;
   transferDone: boolean;
-  transferDestination: 'likes' | 'playlist';
-  createdPlaylistId: string | null;
+  onResume?: () => void;
   wasCancelled?: boolean;
   onCancel?: () => void;
   onReset: () => void;
@@ -23,10 +23,9 @@ interface TransferProgressViewProps {
 }
 
 export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
-  transferLogs,
+  job,
   transferDone,
-  transferDestination,
-  createdPlaylistId,
+  onResume,
   wasCancelled = false,
   onCancel,
   onReset,
@@ -34,10 +33,11 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
-  const syncedCount = transferLogs.filter((l) => l.status === 'synced').length;
-  const processedCount = transferLogs.filter(
-    (l) => l.status !== 'pending' && l.status !== 'searching'
-  ).length;
+  const { rows: transferLogs, synced: syncedCount, failed, playlistId: createdPlaylistId,
+    destination: transferDestination } = job;
+  const processedCount = syncedCount + failed;
+  const incomplete = syncedCount < transferLogs.length;
+  const title = incomplete ? t.importer.partial : t.importer.transferDoneTitle;
   const totalCount = Math.max(transferLogs.length, 1);
 
   return (
@@ -48,11 +48,11 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
             {transferDone
               ? wasCancelled
                 ? `${t.importer.transferCancelled} (${syncedCount} / ${transferLogs.length} ${t.importer.transferSyncedSuffix})`
-                : `${t.importer.transferDoneTitle} (${syncedCount} / ${transferLogs.length} ${t.importer.transferSyncedSuffix})`
+                : `${title} (${syncedCount} / ${transferLogs.length} ${t.importer.transferSyncedSuffix})`
               : `${t.importer.transferringTitle} (${syncedCount} / ${transferLogs.length})`}
           </span>
           <span className="text-xs font-mono text-neutral-400">
-            {Math.round((syncedCount / totalCount) * 100)}%
+            {Math.round((processedCount / totalCount) * 100)}%
           </span>
         </div>
         <div className="w-full h-2.5 bg-white/10 rounded-full overflow-hidden">
@@ -64,8 +64,8 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
       </div>
 
       {/* Song-by-song real-time log */}
-      <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 border border-white/10 rounded-xl p-3 bg-black/40">
-        {transferLogs.map((log, index) => (
+      <VirtualList items={transferLogs} className="flex-1 overflow-y-auto pr-1 border border-white/10 rounded-xl p-3 bg-black/40">
+        {(log, index) => (
           <div
             key={index}
             className="flex items-center justify-between px-3 py-2 rounded-lg bg-white/[0.03] border border-white/5 text-xs"
@@ -79,7 +79,7 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
                   ✓ YT Music: {log.matchedTitle}
                 </p>
               )}
-              {log.error && <p className="text-[11px] text-red-400">{log.error}</p>}
+              {log.error && <p className="text-[11px] text-red-400">{t.importer.errors[log.error]}</p>}
             </div>
 
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -108,8 +108,8 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
               )}
             </div>
           </div>
-        ))}
-      </div>
+        )}
+      </VirtualList>
 
       {!transferDone && onCancel && (
         <div className="mt-4 flex items-center justify-end pt-3 border-t border-white/10">
@@ -133,6 +133,11 @@ export const TransferProgressView: React.FC<TransferProgressViewProps> = ({
           </button>
 
           <div className="flex items-center gap-3">
+            {wasCancelled && onResume && processedCount < transferLogs.length && (
+              <button onClick={onResume} className="text-xs font-bold hover:underline">
+                {t.importer.resume}
+              </button>
+            )}
             {transferDestination === 'likes' ? (
               <button
                 onClick={() => {
