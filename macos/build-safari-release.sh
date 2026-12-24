@@ -16,8 +16,8 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 echo "3. Compiling modular Swift sources (Apple Silicon arm64)..."
-swiftc -O \
-  macos/Sources/Core/AppConfig.swift \
+swiftc -O -target arm64-apple-macosx13.0 \
+  macos/Sources/Core/SecretStore.swift macos/Sources/Core/AppConfig.swift \
   macos/Sources/Core/CryptoUtils.swift \
   macos/Sources/WebEngine/AuraSchemeHandler.swift \
   macos/Sources/WebEngine/YouTubeEnhancerScripts.swift \
@@ -41,6 +41,7 @@ cp "$ROOT_DIR/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 if [ -f "$ROOT_DIR/build/icon.icns" ]; then
   cp "$ROOT_DIR/build/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 fi
+cp "$ROOT_DIR/shared/session.js" "$ROOT_DIR/shared/playerAction.js" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$ROOT_DIR/dist" "$APP_BUNDLE/Contents/Resources/dist"
 
 echo "5. Signing bundle ad-hoc for macOS Gatekeeper & Spatial Audio..."

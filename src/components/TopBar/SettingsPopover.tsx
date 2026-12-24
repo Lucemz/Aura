@@ -26,7 +26,7 @@ interface SettingsPopoverProps {
   audioPreset: AudioPreset;
   themeMode: AuraTheme;
   onSelectThemeMode: (mode: AuraTheme) => void;
-  onProfileLoaded: (profile: UserProfile) => void;
+  onLoadProfile: () => Promise<void>;
   onOpenGoogleLogin: () => void;
   onLogout: () => void;
   onOpenImporter: () => void;
@@ -45,7 +45,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   audioPreset,
   themeMode,
   onSelectThemeMode,
-  onProfileLoaded,
+  onLoadProfile,
   onOpenGoogleLogin,
   onLogout,
   onOpenImporter,
@@ -64,23 +64,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [aiStatus, setAiStatus] = useState<AIStatusInfo | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const savedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const api = window.auraAPI;
-    if (!openSections.account || !ytmProfile.loggedIn || !api) return;
-
-    let active = true;
-    api.getUserProfile()
-      .then((profile) => {
-        if (active && profile?.loggedIn) onProfileLoaded(profile);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [openSections.account, ytmProfile.loggedIn, onProfileLoaded]);
+    if (openSections.account && ytmProfile.loggedIn) {
+      void onLoadProfile().catch(() => {});
+    }
+  }, [openSections.account, ytmProfile.loggedIn, onLoadProfile]);
 
   useEffect(() => {
     return () => {
@@ -119,13 +111,15 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   ];
 
   useEffect(() => {
+    if (!openSections.ai || aiStatus) return;
     let active = true;
     if (window.auraAPI?.getAiStatus) {
       setLoadingModels(true);
       window.auraAPI
         .getAiStatus()
         .then((st) => {
-          if (active && st) {
+          if (active && st?.selectedModel) {
+            setLoadingModels(false);
             setAiStatus(st);
             setSelectedModel(st.selectedModel || 'openai-fast');
             setApiKeyInput(st.apiKey || '');
@@ -135,18 +129,11 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         .finally(() => {
           if (active) setLoadingModels(false);
         });
-    } else if (window.auraAPI?.getAiApiKey) {
-      window.auraAPI
-        .getAiApiKey()
-        .then((key) => {
-          if (active && key) setApiKeyInput(key);
-        })
-        .catch(() => {});
     }
     return () => {
       active = false;
     };
-  }, []);
+  }, [openSections.ai, aiStatus]);
 
   const persistAiSettings = async (nextModel: AIModelId, nextKey: string) => {
     const trimmed = nextKey.trim();
@@ -154,13 +141,11 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
     try {
       if (window.auraAPI?.saveAiConfig) {
         const updated = await window.auraAPI.saveAiConfig(nextModel, trimmed);
-        if (updated) {
-          setAiStatus(updated);
-          setSelectedModel(updated.selectedModel);
-          setApiKeyInput(updated.apiKey || '');
-        }
-      } else if (window.auraAPI?.setAiApiKey) {
-        await window.auraAPI.setAiApiKey(trimmed);
+        if (!updated?.selectedModel) throw new Error('Could not save AI configuration');
+        setAiStatus(updated);
+        setSelectedModel(updated.selectedModel);
+        setApiKeyInput(updated.apiKey || '');
+        setSaveError(false);
       }
       if (savedTimeoutRef.current) {
         clearTimeout(savedTimeoutRef.current);
@@ -171,7 +156,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         savedTimeoutRef.current = null;
       }, 1600);
     } catch {
-      // Keep UI interactive even if provider model discovery fails
+      setSaveError(true);
     } finally {
       setLoadingModels(false);
     }
@@ -275,7 +260,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                       {ytmProfile.name || t.settings.connectedAccount}
                     </p>
                     <p className="text-[11px] text-emerald-400 truncate">
-                      {ytmProfile.email || t.settings.activeSession}
+                      {ytmProfile.status === 'offline' ? t.topBar.offline : ytmProfile.email || t.settings.activeSession}
                     </p>
                   </div>
                 </div>
@@ -293,7 +278,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 className="w-full py-2 px-3 rounded-xl bg-white text-black hover:bg-neutral-200 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <LogIn className="w-4 h-4" />
-                <span>{t.settings.signInGoogle}</span>
+                <span>{ytmProfile.status === 'signingIn' ? t.topBar.browser : t.settings.signInGoogle}</span>
               </button>
             )}
 
@@ -368,6 +353,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 {loadingModels ? '...' : savedNotice ? t.settings.saved : t.settings.save}
               </button>
             </form>
+
+            {saveError && <p role="alert" className="text-xs text-red-300">{t.settings.saveError}</p>}
 
             {/* Dynamic Model Selector fetched from the key's `/models` endpoint */}
             <div className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5">

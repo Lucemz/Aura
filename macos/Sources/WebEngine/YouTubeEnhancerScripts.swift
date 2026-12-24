@@ -8,6 +8,7 @@ enum YouTubeEnhancerScripts {
       window.__auraSafariEnhancer = true;
 
       try {
+        if (location.origin !== 'https://music.youtube.com') return;
         const auraLogoSvg = encodeURIComponent(`
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
             <defs>
@@ -130,11 +131,11 @@ enum YouTubeEnhancerScripts {
         webviewLoadURL: (url) => {
           window.webkit.messageHandlers.auraBridge.postMessage({ id: 0, cmd: 'webviewLoadURL', args: { url } });
         },
-        webviewEvalJS: (code) => callNative('webviewEvalJS', { code }),
+        playerAction: (action) => callNative('playerAction', { action }),
 
+        openMusicBrowser: () => callNative('openMusicBrowser'),
         getYouTubeSession: () => callNative('getYouTubeSession'),
         getUserProfile: () => callNative('getUserProfile'),
-        getSapisidAuthHeader: () => callNative('getSapisidAuthHeader'),
         openGoogleLogin: () => callNative('openGoogleLogin'),
         logout: () => callNative('logout'),
         onAuthChanged: (cb) => {
@@ -152,8 +153,6 @@ enum YouTubeEnhancerScripts {
         searchYouTubeMusicTrack: (title, artist) => callNative('searchYouTubeMusicTrack', { title, artist }),
         playYouTubeMusicVideo: (videoId) => callNative('playYouTubeMusicVideo', { videoId }),
         aiRecommendSongs: (prompt) => callNative('aiRecommendSongs', { prompt }),
-        getAiApiKey: () => callNative('getAiApiKey'),
-        setAiApiKey: (apiKey) => callNative('setAiApiKey', { apiKey }),
         getAiStatus: () => callNative('getAiStatus'),
         saveAiConfig: (model, apiKey) => callNative('saveAiConfig', { model, apiKey }),
 

@@ -5,24 +5,30 @@ import WebKit
 final class YouTubeMusicService {
     static let shared = YouTubeMusicService()
 
-    /// Evaluates JavaScript (including async Promises) inside the live YouTube Music Safari `WKWebView`
+    private let playerScript = Bundle.main.url(forResource: "playerAction", withExtension: "js")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+
+    func perform(_ action: [String: Any], in webView: WKWebView) async -> Any? {
+        guard let playerScript, let kind = action["kind"] as? String,
+              ["equalizer", "like", "create", "append"].contains(kind),
+              webView.url?.host == "music.youtube.com" else { return nil }
+        let header = kind == "equalizer" ? nil : await GoogleAuthService.shared.buildSapisidHashHeader()
+        let arguments: [String: Any] = ["action": action, "authorization": header as Any? ?? NSNull()]
+        return await run(webView, body: "return await (\(playerScript))(action, authorization);",
+            arguments: arguments
+        )
+    }
+
     func evaluateInWebView(_ webView: WKWebView, js: String) async -> Any? {
+        guard webView.url?.host == "music.youtube.com" else { return nil }
+        let body = "if (location.origin !== 'https://music.youtube.com') return null; return await (\(js));"
+        return await run(webView, body: body, arguments: [:])
+    }
+
+    private func run(_ webView: WKWebView, body: String, arguments: [String: Any]) async -> Any? {
         await withCheckedContinuation { continuation in
-            var expr = js.trimmingCharacters(in: .whitespacesAndNewlines)
-            while expr.hasSuffix(";") {
-                expr.removeLast()
-                expr = expr.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            let body = "return await (\(expr));"
-            webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
-                switch result {
-                case .success(let val):
-                    continuation.resume(returning: val)
-                case .failure:
-                    webView.evaluateJavaScript(js) { res, _ in
-                        continuation.resume(returning: res)
-                    }
-                }
+            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+                continuation.resume(returning: try? result.get())
             }
         }
     }

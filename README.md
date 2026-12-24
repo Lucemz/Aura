@@ -50,7 +50,7 @@ Unlike Electron wrappers that bundle an entire copy of Chromium and consume hund
 
 ### 3. Spotify & Apple Music Library Importer
 - **Spotify (OAuth 2.0 PKCE + GraphQL Pagination):** Connect your Spotify account to import all your **Liked Songs** (full pagination across 1,000+ tracks) and **User-Created / Saved Playlists** directly into your YouTube Music Likes or Playlists.
-- **Apple Music (Native macOS `Music.app` Bridge):** Reads your local macOS `Music.app` library, Favorite Songs, and Playlists in `< 0.1s` via batch JXA (`osascript`) with zero paid developer tokens required.
+- **Apple Music (Native macOS `Music.app` Bridge):** Reads your local macOS `Music.app` library, Favorite Songs, and Playlists via batch JXA (`osascript`) with zero paid developer tokens required.
 - **Public Playlist URL Parser:** Paste any public Spotify playlist link to preview and transfer tracks.
 
 ### 4. Real-Time Web Audio Equalizer & Aura Accent Colors
@@ -62,7 +62,7 @@ Unlike Electron wrappers that bundle an entire copy of Chromium and consume hund
 
 ## Architecture
 
-Aura follows **Clean Architecture** and modular separation of concerns across both the native macOS Swift layer and the React/TypeScript UI layer:
+React manages session state, imports and search results. The native hosts own window management, credential storage and platform access. Both use the same player scripts.
 
 ```text
 Aura/
@@ -80,14 +80,18 @@ Aura/
 │       │   ├── AuraSchemeHandler.swift         # Zero-port custom scheme handler (aura://app)
 │       │   └── YouTubeEnhancerScripts.swift    # Static Aura branding and JS bridge
 │       ├── Services/
-│       │   ├── GoogleAuthService.swift         # Cookie store sync & SAPISIDHASH authentication
+│       │   ├── GoogleAuthService.swift         # WebKit session state and explicit sign-out
 │       │   ├── SpotifyService.swift            # Spotify OAuth 2.0 PKCE & Pathfinder GraphQL client
 │       │   ├── AppleMusicService.swift         # Native macOS Music.app JXA batch reader
 │       │   ├── YouTubeMusicService.swift       # InnerTube track matcher and direct playback navigation
 │       │   └── AISearchService.swift           # Semantic AI curator (Keyless default + multi-provider APIs)
 │       └── UI/
 │           └── MainWindowController.swift      # Dual WKWebView compositor & Mini-Player
+├── shared/                                    # Player session checks and write operations
+├── tests/                                     # Offline JS, React and macOS checks
 ├── src/
+│   ├── core/session/                           # Account state and lifecycle events
+│   ├── features/                               # Import queue and progressive AI matches
 │   ├── i18n/
 │   │   └── index.tsx                           # System-aware i18n provider (EN default / ES auto)
 │   ├── components/
@@ -104,7 +108,7 @@ Aura/
 │   │       ├── SpotifyUrlImporterView.tsx      # Public playlist link extractor
 │   │       └── TransferProgressView.tsx        # Real-time track matching & transfer log
 │   ├── services/
-│   │   └── ytmBridgeService.ts                 # 3-band BiquadFilter EQ & InnerTube mutations
+│   │   └── ytmBridgeService.ts                 # Typed player actions
 │   ├── types/
 │   │   └── index.ts                            # TypeScript domain contracts
 │   ├── App.tsx                                 # Root application state & platform bridge coordination
@@ -117,7 +121,7 @@ Aura/
 │       └── src/
 │           ├── core/                           # AppData paths, Spotify constants, PKCE/SHA-1 crypto
 │           ├── web_engine/                     # YTM enhancer & window.auraAPI Tauri IPC bridge
-│           ├── services/                       # Google CDP Auth, Spotify PKCE, InnerTube, AI Search
+│           ├── services/                       # WebView2 session, Spotify PKCE, InnerTube, AI search
 │           └── ui/                             # Dual child WebView2 compositor & Mini-Player
 └── build/
     ├── icon.icns                               # macOS AppBundle icon
@@ -171,16 +175,38 @@ The Windows installers are generated under `windows/src-tauri/target/release/bun
 
 ## Privacy & Local Storage
 
-All user credentials, session cookies, and API keys are stored **strictly on your local machine** inside:
-- **macOS:** `~/Library/Application Support/Aura/`
-- **Windows:** `%APPDATA%\Aura\`
+### YouTube Music sign-in
 
-```text
-├── google-cookies.json       # Local YouTube Music session cookies
-├── spotify-oauth-token.json  # Local Spotify OAuth PKCE token
-└── aura-settings.json        # AI config, API key & 7-day rolling telemetry
+Aura uses the player's existing WebView2 profile on Windows and the persistent WebKit store on macOS. It no longer reads or restores exported Chrome cookies. You may need to sign in once after upgrading. If [Google declines sign-in in an embedded browser](https://support.google.com/accounts/answer/7675428), **Open in browser** opens a separate YouTube Music session. That session cannot enable the built-in importer, equalizer or mini-player.
+
+Signing out explicitly clears player cookies and attempts to remove the legacy `google-cookies.json` and `chrome-auth-profile` from Aura's support directory. Until then those legacy files may contain sensitive information. Never share your profile folder. Use the existing installation and avoid clearing data when diagnosing a lost session.
+
+### Other local data
+
+Aura migrates Spotify tokens and AI keys on access. Windows protects the token and settings files with user-scoped DPAPI in `%APPDATA%\Aura`. macOS uses Keychain for secrets and keeps preferences and usage history in `~/Library/Application Support/Aura/`. Older versions may need credentials re-entered after migration.
+
+### Windows session diagnostics
+
+Fully quit Aura. From PowerShell in the folder containing the new Windows executable, run
+
+```powershell
+$env:AURA_SESSION_DIAGNOSTICS = '1'
+Start-Process .\Aura.exe
+Remove-Item Env:AURA_SESSION_DIAGNOSTICS
 ```
-None of these files are ever bundled into releases or committed to Git.
+
+Check `%APPDATA%\Aura\session.log` after the problem occurs. Each diagnostic launch replaces that file and records up to 1,024 events, including elapsed time, versions, navigation, focus and session states. Only share this log after reviewing it. Normal launches leave diagnostics disabled.
+
+1. Check the existing login, theme and language on startup and after relaunch. On a clean installation, also test signing in.
+2. With Aura open, disconnect and restore the network, then sleep and resume Windows. Compare the player with the account indicator after each transition. Record which one asked for access and the approximate time.
+3. Move and resize the window across different display scales, maximize and toggle the mini-player. Check the top bar and modal alignment.
+4. Test explicit sign-out and sign-in last, using a test account. Confirm that relaunching after sign-out does not restore the previous account.
+
+### Offline checks
+
+Run `npm test` with Node 22.12+ and `npm run test:windows` for Rust tests. On a Windows desktop with WebView2, run `npm run test:windows -- --lib webview2_session_and_overlay -- --ignored` to test two blank windows with disposable profiles and simulated account states. On macOS, run `bash tests/macos.sh` after building the frontend, or pass the path to a debug build's assets directory. It checks a 1 MiB synthetic script response, simulated session transitions and virtual scrolling in a nonpersistent WebKit view.
+
+The importer confirms up to 50 playlist items per write. Cancellation waits for the current write to settle. Reopen the importer in the same app process to resume pending items. If a write has an unknown outcome, inspect the destination before importing again. The job is held in memory and is lost on app exit.
 
 ---
 

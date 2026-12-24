@@ -1,5 +1,4 @@
 import Foundation
-import WebKit
 
 @MainActor
 final class AISearchService {
@@ -108,20 +107,22 @@ final class AISearchService {
         return copy
     }
 
-    func getGeminiApiKey() -> String {
-        let json = loadRawSettings()
-        let key = (json["apiKey"] as? String) ?? (json["geminiApiKey"] as? String) ?? ""
+    private func storedKey() async throws -> String {
+        let settings = loadRawSettings()
+        let oldKey = (settings["apiKey"] ?? settings["geminiApiKey"]) as? String
+        let key = try await Task.detached {
+            if let bytes = try SecretStore.ai.read() { return String(decoding: bytes, as: UTF8.self) }
+            guard let oldKey, !oldKey.isEmpty else { return "" }
+            try SecretStore.ai.write(Data(oldKey.utf8))
+            return oldKey
+        }.value
+        if oldKey != nil {
+            var current = loadRawSettings()
+            current.removeValue(forKey: "apiKey")
+            current.removeValue(forKey: "geminiApiKey")
+            saveRawSettings(current)
+        }
         return key.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func setGeminiApiKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        var current = loadRawSettings()
-        current["apiKey"] = trimmed
-        current["geminiApiKey"] = trimmed
-        cachedModelsKey = nil
-        saveRawSettings(current)
-        return true
     }
 
     private func defaultFallbackModel(for provider: String) -> DynamicModelInfo {
@@ -490,9 +491,7 @@ final class AISearchService {
 
     func saveAiConfig(model: String, apiKey: String) async -> [String: Any] {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        var current = loadRawSettings()
-        let previousKey = ((current["apiKey"] as? String) ?? (current["geminiApiKey"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let previousKey = try? await storedKey() else { return [:] }
         let maskedPrev = maskApiKey(previousKey)
         let effectiveKey: String
         if trimmedKey == maskedPrev {
@@ -505,10 +504,12 @@ final class AISearchService {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        current["apiKey"] = effectiveKey
-        current["geminiApiKey"] = effectiveKey
-
         let keyChanged = previousKey != effectiveKey
+        if keyChanged {
+            do {
+                try await Task.detached { try SecretStore.ai.write(Data(effectiveKey.utf8)) }.value
+            } catch { return [:] }
+        }
         let models = await fetchAvailableModels(for: effectiveKey, forceRefresh: keyChanged)
 
         var chosenModel = model
@@ -516,15 +517,15 @@ final class AISearchService {
             chosenModel = models.first?.id ?? defaultFallbackModel(for: detectProvider(for: effectiveKey)).id
         }
 
+        var current = loadRawSettings()
         current["selectedModel"] = chosenModel
         saveRawSettings(current)
         return await getAiStatus()
     }
 
     func getAiStatus() async -> [String: Any] {
-        var settings = loadRawSettings()
-        let apiKey = ((settings["apiKey"] as? String) ?? (settings["geminiApiKey"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let apiKey = try? await storedKey() else { return [:] }
+        let settings = loadRawSettings()
         let provider = detectProvider(for: apiKey)
 
         let models = await fetchAvailableModels(for: apiKey)
@@ -532,8 +533,6 @@ final class AISearchService {
 
         if !models.contains(where: { $0.id == selectedModel }) {
             selectedModel = models.first?.id ?? defaultFallbackModel(for: provider).id
-            settings["selectedModel"] = selectedModel
-            saveRawSettings(settings)
         }
 
         let activeModelInfo = models.first(where: { $0.id == selectedModel }) ?? DynamicModelInfo(
@@ -653,16 +652,18 @@ final class AISearchService {
 
     // MARK: - Semantic AI Song Recommendation (Strict AI Only — Zero Fallback)
 
-    func recommendSongs(prompt: String, in webView: WKWebView) async -> [String: Any] {
+    func recommendSongs(prompt: String) async -> [String: Any] {
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPrompt.isEmpty else {
             return ["ok": false, "error": "Empty prompt.", "songs": []]
         }
 
-        let status = await getAiStatus()
-        let activeModelId = (status["activeModel"] as? String) ?? "openai-fast"
-        let provider = (status["provider"] as? String) ?? "pollinations"
-        let apiKey = getGeminiApiKey()
+        guard let apiKey = try? await storedKey() else { return ["ok": false, "songs": []] }
+        let provider = detectProvider(for: apiKey)
+        let models = await fetchAvailableModels(for: apiKey)
+        let selected = loadRawSettings()["selectedModel"] as? String
+        let activeModelId = models.first(where: { $0.id == selected })?.id
+            ?? models.first?.id ?? defaultFallbackModel(for: provider).id
 
         let result: (songs: [[String: String]]?, telemetry: APICallTelemetry, error: String?)
         switch provider {
@@ -707,35 +708,12 @@ final class AISearchService {
 
         recordTelemetry(modelId: activeModelId, provider: provider, telemetry: result.telemetry)
 
-        // Resolve each AI-recommended song on YouTube Music to attach its videoId & artwork
-        var resolvedSongs: [[String: Any]] = []
-        for item in rawSuggestions.prefix(8) {
-            let title = item["title"] ?? ""
-            let artist = item["artist"] ?? ""
-            let reason = item["reason"] ?? ""
-            guard !title.isEmpty else { continue }
-
-            if let match = await YouTubeMusicService.shared.searchTrack(in: webView, title: title, artist: artist),
-               let videoId = match["videoId"] as? String, !videoId.isEmpty {
-                let thumbnail = (match["thumbnail"] as? String) ?? "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
-                resolvedSongs.append([
-                    "videoId": videoId,
-                    "title": title,
-                    "artist": artist,
-                    "reason": reason,
-                    "thumbnail": thumbnail,
-                ])
-            }
-        }
-
-        let updatedStatus = await getAiStatus()
         return [
             "ok": true,
             "provider": provider,
             "model": activeModelId,
             "tokensUsed": result.telemetry.totalTokens,
-            "songs": resolvedSongs,
-            "status": updatedStatus,
+            "songs": Array(rawSuggestions.prefix(8)),
         ]
     }
 

@@ -1,3 +1,4 @@
+import { VirtualList } from './VirtualList';
 import React from 'react';
 import { Heart, Loader2, CheckSquare, Square } from 'lucide-react';
 import { ImportedTrack } from '../../types';
@@ -122,8 +123,8 @@ export const SpotifyUrlImporterView: React.FC<SpotifyUrlImporterViewProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-1 border border-white/10 rounded-xl p-2 bg-black/30">
-            {urlParsedData.tracks.map((track, idx) => {
+          <VirtualList items={urlParsedData.tracks} className="flex-1 overflow-y-auto border border-white/10 rounded-xl p-2 bg-black/30">
+            {(track, idx) => {
               const selected = selectedTrackIndices.has(idx);
               return (
                 <div
@@ -146,8 +147,8 @@ export const SpotifyUrlImporterView: React.FC<SpotifyUrlImporterViewProps> = ({
                   </div>
                 </div>
               );
-            })}
-          </div>
+            }}
+          </VirtualList>
         </div>
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center text-center text-neutral-500 text-xs">

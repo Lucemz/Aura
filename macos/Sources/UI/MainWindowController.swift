@@ -16,7 +16,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
     private var isMiniPlayer = false
     private var previousFrame: NSRect?
     private var overlayExpanded = false
-    private var initialPlayerLoad: Task<Void, Never>?
+    private var signingOut = false
 
     func setupWindow() {
         let initialFrame = NSRect(x: 0, y: 0, width: 1240, height: 820)
@@ -51,6 +51,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         ytmConfig.userContentController.addUserScript(ytmScript)
 
         ytmWebView = InstantClickWKWebView(frame: .zero, configuration: ytmConfig)
+        // YouTube Music displays its unsupported-browser page with WKWebView's default user agent.
         ytmWebView.customUserAgent = AppConfig.safariUserAgent
         ytmWebView.uiDelegate = self
         ytmWebView.navigationDelegate = self
@@ -92,10 +93,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         }
         contentView.postsFrameChangedNotifications = true
 
-        initialPlayerLoad = Task { @MainActor [weak self] in
-            await GoogleAuthService.shared.restoreCachedCookiesIntoWebKit()
-            self?.ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-        }
+        ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
         uiWebView.load(URLRequest(url: AppConfig.localUIEntryURL))
 
         mainWindow.makeKeyAndOrderFront(nil)
@@ -109,12 +107,8 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         )
     }
 
-    private func signInToYouTubeMusic() async -> Bool {
-        await initialPlayerLoad?.value
-        guard await GoogleAuthService.shared.authenticateViaExternalChrome() else { return false }
-        ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
-        emitAuthChangedToUI()
-        return true
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === ytmWebView { emitAuthChangedToUI() }
     }
 
     func showWindow() {
@@ -164,23 +158,15 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if webView == ytmWebView,
-           navigationAction.targetFrame?.isMainFrame == true,
-           let urlStr = navigationAction.request.url?.absoluteString {
-            let isExplicitLogin =
-                (urlStr.contains("accounts.google.com/v3/signin")
-                    || urlStr.contains("accounts.google.com/ServiceLogin"))
-                && !urlStr.contains("passive=true")
-                && !urlStr.contains("RotateCookies")
-            if isExplicitLogin {
-                decisionHandler(.cancel)
-                Task { @MainActor in
-                    _ = await self.signInToYouTubeMusic()
-                }
-                return
-            }
+        guard navigationAction.targetFrame?.isMainFrame != false,
+              let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
         }
-        decisionHandler(.allow)
+        let allowed = webView === uiWebView
+            ? url.scheme == "aura" && url.host == "app"
+            : GoogleAuthService.allowsPlayerURL(url) || url.absoluteString == "about:blank"
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webView(
@@ -189,11 +175,9 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let urlStr = navigationAction.request.url?.absoluteString,
-           urlStr.contains("accounts.google.com") || urlStr.contains("youtube.com/signin") {
-            Task { @MainActor in
-                _ = await self.signInToYouTubeMusic()
-            }
+        if webView === ytmWebView, let url = navigationAction.request.url,
+           GoogleAuthService.allowsPlayerURL(url) {
+            webView.load(navigationAction.request)
         }
         return nil
     }
@@ -203,7 +187,9 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard let body = message.body as? [String: Any],
+        guard message.webView === uiWebView, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url?.scheme == "aura", message.frameInfo.request.url?.host == "app",
+              let body = message.body as? [String: Any],
               let cmd = body["cmd"] as? String else { return }
         let reqId = (body["id"] as? Int) ?? 0
         let args = (body["args"] as? [String: Any]) ?? [:]
@@ -231,7 +217,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
             ytmWebView.reload()
             return
         case "webviewLoadURL":
-            if let urlStr = args["url"] as? String, let url = URL(string: urlStr) {
+            if let urlStr = args["url"] as? String, let url = URL(string: urlStr), url.scheme == "https", url.host == "music.youtube.com" {
                 ytmWebView.load(URLRequest(url: url))
             }
             return
@@ -243,17 +229,19 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
             var responseObj: Any = NSNull()
 
             switch cmd {
-            case "webviewEvalJS":
-                if let code = args["code"] as? String {
-                    responseObj = await YouTubeMusicService.shared.evaluateInWebView(ytmWebView, js: code) ?? NSNull()
+            case "playerAction":
+                if let action = args["action"] as? [String: Any] {
+                    responseObj = await YouTubeMusicService.shared.perform(action, in: ytmWebView) ?? NSNull()
                 }
 
             case "getYouTubeSession":
-                await initialPlayerLoad?.value
-                responseObj = await GoogleAuthService.shared.getSapisidFromCookieStore() != nil
+                responseObj = await GoogleAuthService.shared.session(in: ytmWebView)
+
+            case "openMusicBrowser":
+                responseObj = NSWorkspace.shared.open(AppConfig.youtubeMusicHomeURL)
 
             case "getUserProfile":
-                if await GoogleAuthService.shared.getSapisidFromCookieStore() != nil {
+                if await GoogleAuthService.shared.session(in: ytmWebView) == "active" {
                     let profile = await YouTubeMusicService.shared.fetchAccountProfile(in: ytmWebView)
                     responseObj = [
                         "loggedIn": true,
@@ -265,20 +253,20 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
                     responseObj = ["loggedIn": false]
                 }
 
-            case "getSapisidAuthHeader":
-                if let header = await GoogleAuthService.shared.buildSapisidHashHeader() {
-                    responseObj = header
+            case "openGoogleLogin":
+                if !signingOut {
+                    ytmWebView.load(URLRequest(url: GoogleAuthService.loginURL))
+                    responseObj = true
                 }
 
-            case "openGoogleLogin":
-                responseObj = await signInToYouTubeMusic()
-
             case "logout":
-                await initialPlayerLoad?.value
-                await GoogleAuthService.shared.clearYouTubeSession()
-                ytmWebView.reload()
-                emitAuthChangedToUI()
-                responseObj = true
+                if !signingOut {
+                    signingOut = true
+                    await GoogleAuthService.shared.clearYouTubeSession()
+                    ytmWebView.load(URLRequest(url: AppConfig.youtubeMusicHomeURL))
+                    signingOut = false
+                    responseObj = true
+                }
 
             case "connectSpotify":
                 let force = (args["forceReauth"] as? Bool) ?? false
@@ -319,14 +307,7 @@ final class MainWindowController: NSObject, WKScriptMessageHandler, WKUIDelegate
 
             case "aiRecommendSongs":
                 let prompt = (args["prompt"] as? String) ?? ""
-                responseObj = await AISearchService.shared.recommendSongs(prompt: prompt, in: ytmWebView)
-
-            case "getAiApiKey":
-                responseObj = AISearchService.shared.getGeminiApiKey()
-
-            case "setAiApiKey":
-                let key = (args["apiKey"] as? String) ?? ""
-                responseObj = AISearchService.shared.setGeminiApiKey(key)
+                responseObj = await AISearchService.shared.recommendSongs(prompt: prompt)
 
             case "getAiStatus":
                 responseObj = await AISearchService.shared.getAiStatus()

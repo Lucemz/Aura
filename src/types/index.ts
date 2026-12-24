@@ -1,6 +1,19 @@
 export type AudioPreset = 'flat' | 'bass' | 'vocal' | 'warm';
 
+export type PlayerAction =
+  | { kind: 'equalizer'; preset: AudioPreset }
+  | { kind: 'like'; videoId: string }
+  | { kind: 'create'; title: string; description: string; videoIds: string[] }
+  | { kind: 'append'; playlistId: string; videoIds: string[] };
+
+export type PlayerResult =
+  | { ok: true; playlistId?: string }
+  | { error: 'auth' | 'rateLimit' | 'unavailable' | 'invalid' | 'unknown' | 'rejected' };
+
+export type SessionStatus = 'checking' | 'active' | 'signingIn' | 'signedOut' | 'offline';
+
 export interface UserProfile {
+  status?: SessionStatus;
   loggedIn: boolean;
   name?: string;
   email?: string;
@@ -55,14 +68,17 @@ export interface TransferLogItem {
   status: 'pending' | 'searching' | 'synced' | 'failed';
   matchedTitle?: string;
   videoId?: string;
-  error?: string;
+  error?: 'noMatch' | Extract<PlayerResult, { error: string }>['error'];
 }
 
-export interface AISongRecommendation {
-  videoId: string;
+export interface SongSuggestion {
   title: string;
   artist: string;
   reason: string;
+}
+
+export interface AISongRecommendation extends SongSuggestion {
+  videoId: string;
   thumbnail: string;
 }
 
@@ -71,7 +87,7 @@ export interface AISearchResponse {
   provider?: string;
   tokensUsed?: number;
   error?: string;
-  songs: AISongRecommendation[];
+  songs: SongSuggestion[];
   status?: AIStatusInfo;
 }
 
@@ -148,9 +164,10 @@ declare global {
       windowToggleMaximize?: () => Promise<boolean>;
       windowClose?: () => void;
 
-      getYouTubeSession: () => Promise<boolean>;
+      getYouTubeSession: () => Promise<SessionStatus>;
+      openMusicBrowser: () => Promise<void>;
       getUserProfile: () => Promise<UserProfile>;
-      getSapisidAuthHeader: () => Promise<string | null>;
+      playerAction: (action: PlayerAction) => Promise<PlayerResult | null>;
       openGoogleLogin: () => Promise<boolean>;
       logout: () => Promise<boolean>;
       onAuthChanged: (callback: () => void) => () => void;
@@ -180,8 +197,6 @@ declare global {
       } | null>;
       playYouTubeMusicVideo?: (videoId: string) => Promise<boolean>;
       aiRecommendSongs?: (prompt: string) => Promise<AISearchResponse>;
-      getAiApiKey?: () => Promise<string>;
-      setAiApiKey?: (apiKey: string) => Promise<boolean>;
       getAiStatus?: () => Promise<AIStatusInfo>;
       saveAiConfig?: (model: AIModelId, apiKey: string) => Promise<AIStatusInfo>;
 
@@ -195,7 +210,6 @@ declare global {
       webviewGoForward?: () => void;
       webviewReload?: () => void;
       webviewLoadURL?: (url: string) => void;
-      webviewEvalJS?: (code: string) => Promise<any>;
     };
   }
 }

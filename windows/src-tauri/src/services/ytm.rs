@@ -15,6 +15,9 @@ pub async fn eval_in_ytm<R: Runtime>(app: &AppHandle<R>, js: &str) -> Value {
         return Value::Null;
     };
 
+    if !ytm.url().is_ok_and(|url| super::google_auth::is_music(&url)) {
+        return Value::Null;
+    }
     let req_id = crypto::random_hex(16);
     let (tx, rx) = oneshot::channel::<Value>();
     {
@@ -34,6 +37,7 @@ pub async fn eval_in_ytm<R: Runtime>(app: &AppHandle<R>, js: &str) -> Value {
     let req_id_json = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".to_string());
     let wrapper = format!(
         r#"(async function() {{
+  if (location.origin !== 'https://music.youtube.com') return;
   let __auraVal = null;
   try {{
     __auraVal = await ({expr});

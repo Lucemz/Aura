@@ -27,7 +27,7 @@ interface TopNavigationBarProps {
   onGoBack: () => void;
   onGoForward: () => void;
   onReload: () => void;
-  onProfileLoaded: (profile: UserProfile) => void;
+  onLoadProfile: () => Promise<void>;
   onOpenGoogleLogin: () => void;
   onLogout: () => void;
   onOpenAISearch: () => void;
@@ -47,7 +47,7 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
   onGoBack,
   onGoForward,
   onReload,
-  onProfileLoaded,
+  onLoadProfile,
   onOpenGoogleLogin,
   onLogout,
   onOpenAISearch,
@@ -103,10 +103,10 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
           <button
             onClick={onOpenGoogleLogin}
             className="px-3 py-1 rounded-lg bg-white text-black hover:bg-neutral-200 text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-            title={t.topBar.signInTooltip}
+            title={ytmProfile.status === 'signingIn' ? t.topBar.browserHint : t.topBar.signInTooltip}
           >
             <LogIn className="w-3.5 h-3.5" />
-            <span>{t.topBar.signIn}</span>
+            <span>{ytmProfile.status === 'signingIn' ? t.topBar.browser : t.topBar.signIn}</span>
           </button>
         )}
 
@@ -153,7 +153,7 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
             audioPreset={audioPreset}
             themeMode={themeMode}
             onSelectThemeMode={onSelectThemeMode}
-            onProfileLoaded={onProfileLoaded}
+            onLoadProfile={onLoadProfile}
             onOpenGoogleLogin={() => {
               onToggleSettings();
               onOpenGoogleLogin();

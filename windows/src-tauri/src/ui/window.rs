@@ -1,21 +1,20 @@
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::utils::config::Color;
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime,
-    Url, WebviewUrl, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime, Url,
+    WebviewUrl, WindowEvent,
 };
 use tokio::sync::oneshot;
 
 use crate::core::config::{self, TOP_BAR_HEIGHT, WINDOWS_EDGE_USER_AGENT, YOUTUBE_MUSIC_HOME_URL};
 use crate::services::ai_search::AISearchState;
-use crate::services::google_auth;
 use crate::services::spotify::SpotifyServiceState;
+use crate::services::{google_auth, session_log};
 use crate::web_engine::scripts::{UI_BRIDGE_INJECTION_JS, YOUTUBE_MUSIC_ENHANCER_JS};
 
 #[derive(Clone, Copy, Debug)]
@@ -31,7 +30,7 @@ pub struct AppState {
     pub is_mini_player: Mutex<bool>,
     pub previous_bounds: Mutex<Option<SavedBounds>>,
     pub pending_evals: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
-    pub is_authenticating_google: AtomicBool,
+    pub session_action: tokio::sync::Mutex<()>,
     pub spotify_state: Arc<SpotifyServiceState>,
     pub ai_state: Arc<AISearchState>,
     pub http_client: reqwest::Client,
@@ -50,7 +49,7 @@ impl AppState {
             is_mini_player: Mutex::new(false),
             previous_bounds: Mutex::new(None),
             pending_evals: Mutex::new(HashMap::new()),
-            is_authenticating_google: AtomicBool::new(false),
+            session_action: tokio::sync::Mutex::new(()),
             spotify_state: Arc::new(SpotifyServiceState::default()),
             ai_state: Arc::new(AISearchState::default()),
             http_client,
@@ -63,6 +62,16 @@ pub fn ensure_ui_webview<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), 
         return Err("Unauthorized webview context".to_string());
     }
     Ok(())
+}
+
+fn is_ui_url(url: &Url) -> bool {
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("http" | "https", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None) => {
+            true
+        }
+        ("http", Some("localhost"), Some(5173)) => cfg!(debug_assertions),
+        _ => false,
+    }
 }
 
 pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -80,54 +89,64 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .build()?;
 
     let shared_data_dir = config::webview2_data_dir();
+    // Existing installations keep the original UI storage for theme and language.
+    let isolated_ui = shared_data_dir.join("aura-ui-v1");
+    if shared_data_dir
+        .read_dir()
+        .is_ok_and(|mut entries| entries.next().is_none())
+    {
+        let _ = std::fs::write(&isolated_ui, b"1");
+    }
     let ytm_url = Url::parse(YOUTUBE_MUSIC_HOME_URL).expect("valid YTM URL");
-    let app_for_nav = app.clone();
-    let app_for_popup = app.clone();
-
-    #[allow(unused_mut)]
-    let mut ytm_builder = WebviewBuilder::new("ytm", WebviewUrl::External(ytm_url))
+    let ytm_builder = WebviewBuilder::new("ytm", WebviewUrl::External(ytm_url))
         .data_directory(shared_data_dir.clone())
-        .user_agent(WINDOWS_EDGE_USER_AGENT)
         .initialization_script(YOUTUBE_MUSIC_ENHANCER_JS)
-        .on_navigation(move |url| {
-            let url_str = url.as_str();
-            let is_explicit_login = (url_str.contains("accounts.google.com/v3/signin")
-                || url_str.contains("accounts.google.com/ServiceLogin"))
-                && !url_str.contains("RotateCookies")
-                && (!url_str.contains("passive=true")
-                    || url_str.contains("feature=sign_in_button")
-                    || url_str.contains("ltmpl=music"));
-            if is_explicit_login {
-                let handle = app_for_nav.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = google_auth::sign_in_to_youtube_music(&handle).await;
-                });
-                return false;
-            }
-            true
+        .on_navigation(|url| {
+            google_auth::is_music(url)
+                || google_auth::is_login(url)
+                || url.as_str() == "about:blank"
         })
-        .on_new_window(move |url, _features| {
-            let url_str = url.as_str();
-            if url_str.contains("accounts.google.com") || url_str.contains("youtube.com/signin") {
-                let handle = app_for_popup.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = google_auth::sign_in_to_youtube_music(&handle).await;
-                });
+        .on_page_load(|view, event| {
+            let app = view.app_handle();
+            match event.event() {
+                PageLoadEvent::Started => {
+                    session_log::record(if google_auth::is_music(event.url()) {
+                        "loading player"
+                    } else {
+                        "loading account"
+                    });
+                    // Old callbacks belong to the discarded document.
+                    if let Ok(mut pending) = app.state::<AppState>().pending_evals.lock() {
+                        pending.clear();
+                    }
+                }
+                PageLoadEvent::Finished => {
+                    session_log::record("load complete");
+                    emit_auth_changed(app);
+                }
             }
-            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_new_window({
+            let handle = app.clone();
+            move |url, _| {
+                if google_auth::is_login(&url) || google_auth::is_music(&url) {
+                    if let Some(player) = handle.get_webview("ytm") {
+                        let _ = player.navigate(url);
+                    }
+                }
+                tauri::webview::NewWindowResponse::Deny
+            }
         });
 
-    #[cfg(target_os = "windows")]
-    {
-        ytm_builder = ytm_builder.additional_browser_args(config::WEBVIEW2_LOW_RAM_ARGS);
-    }
-
     // 1. Main window hosts the embedded YouTube Music webview
-    main_window.add_child(
+    let _player = main_window.add_child(
         ytm_builder,
         LogicalPosition::new(0.0, TOP_BAR_HEIGHT),
         LogicalSize::new(initial_width, (initial_height - TOP_BAR_HEIGHT).max(0.0)),
     )?;
+
+    #[cfg(windows)]
+    session_log::runtime(&_player);
 
     // 2. Owned transparent overlay window for the React TopBar, Settings popover, and Modals.
     // On Windows, sibling WS_CHILD WebView2 HWNDs cannot alpha-composite over one another;
@@ -150,18 +169,16 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let ui_window = ui_win_builder.build()?;
 
-    #[allow(unused_mut)]
-    let mut ui_builder = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
+    let ui_builder = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
         .data_directory(shared_data_dir)
-        .user_agent(WINDOWS_EDGE_USER_AGENT)
         .transparent(true)
-        .auto_resize()
+        .on_navigation(is_ui_url)
         .initialization_script(UI_BRIDGE_INJECTION_JS);
-
-    #[cfg(target_os = "windows")]
-    {
-        ui_builder = ui_builder.additional_browser_args(config::WEBVIEW2_LOW_RAM_ARGS);
-    }
+    let ui_builder = if isolated_ui.exists() {
+        ui_builder.profile_identifier(*b"aura-ui-profile1")
+    } else {
+        ui_builder
+    };
 
     ui_window.add_child(
         ui_builder,
@@ -178,9 +195,12 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     let app_for_events = app.clone();
     main_window.on_window_event(move |event| match event {
-        WindowEvent::Resized(_)
-        | WindowEvent::Moved(_)
-        | WindowEvent::ScaleFactorChanged { .. } => {
+        WindowEvent::Moved(_) => position_overlay(&app_for_events),
+        WindowEvent::Focused(true) => {
+            session_log::record("focus");
+            emit_auth_changed(&app_for_events);
+        }
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             layout_webviews(&app_for_events);
         }
         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
@@ -191,24 +211,20 @@ pub fn setup_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
     layout_webviews(app);
 
-    let app_for_cookies = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if google_auth::restore_cached_cookies(&app_for_cookies) {
-            if let Some(ytm) = app_for_cookies.get_webview("ytm") {
-                if let Ok(url) = Url::parse(YOUTUBE_MUSIC_HOME_URL) {
-                    let _ = ytm.navigate(url);
-                }
-            }
-            emit_auth_changed(&app_for_cookies);
-        }
-    });
-
     Ok(())
 }
 
 pub fn emit_auth_changed<R: Runtime>(app: &AppHandle<R>) {
     if let Some(ui) = app.get_webview("ui") {
         let _ = ui.eval("window.__auraEmitAuthChanged?.();");
+    }
+}
+
+fn position_overlay<R: Runtime>(app: &AppHandle<R>) {
+    if let (Some(main), Some(overlay)) = (app.get_window("main"), app.get_window("ui-window")) {
+        if let Ok(position) = main.inner_position() {
+            let _ = overlay.set_position(position);
+        }
     }
 }
 
@@ -250,14 +266,11 @@ pub fn layout_webviews<R: Runtime>(app: &AppHandle<R>) {
         } else {
             (TOP_BAR_HEIGHT * scale).round().max(1.0) as u32
         };
-        if let Ok(inner_pos) = main_window.inner_position() {
-            let _ = ui_window.set_position(inner_pos);
-        }
+        position_overlay(app);
         let _ = ui_window.set_size(PhysicalSize::new(inner_size.width, overlay_h_px));
     }
 
     if let Some(ui) = app.get_webview("ui") {
-        let _ = ui.set_position(LogicalPosition::new(0.0, 0.0));
         let overlay_h = if expanded { logical_h } else { TOP_BAR_HEIGHT };
         let _ = ui.set_size(LogicalSize::new(logical_w, overlay_h));
     }
@@ -379,3 +392,24 @@ fn clamp_bounds_to_monitor<R: Runtime>(
     let clamped_y = y.clamp(min_y, max_y.max(min_y));
     (clamped_x, clamped_y, w as u32, h as u32)
 }
+
+#[test]
+fn local_overlay_only_accepts_app_origins() {
+    for url in ["http://tauri.localhost/index.html", "tauri://localhost/"] {
+        assert!(is_ui_url(&Url::parse(url).unwrap()));
+    }
+    for url in [
+        "https://tauri.localhost.example.org",
+        "http://tauri.localhost:9000",
+        "https://music.youtube.com",
+    ] {
+        assert!(!is_ui_url(&Url::parse(url).unwrap()));
+    }
+    assert_eq!(
+        is_ui_url(&Url::parse("http://localhost:5173/").unwrap()),
+        cfg!(debug_assertions)
+    );
+}
+
+#[cfg(all(windows, test))]
+mod webview_smoke;

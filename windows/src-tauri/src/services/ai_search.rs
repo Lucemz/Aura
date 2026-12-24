@@ -1,16 +1,13 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Runtime};
 use tokio::sync::Mutex;
 
-use crate::core::config;
-use crate::services::ytm;
+use crate::core::{config, storage};
 
 #[derive(Default)]
 pub struct AISearchState {
@@ -53,7 +50,7 @@ pub struct ApiCallTelemetry {
     pub rate_limit_reset: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SongSuggestion {
     pub title: String,
     pub artist: String,
@@ -129,7 +126,7 @@ pub fn prune_old_telemetry(mut settings: Map<String, Value>) -> Map<String, Valu
 }
 
 fn load_raw_settings() -> Map<String, Value> {
-    let Ok(bytes) = fs::read(config::settings_file()) else {
+    let Ok(bytes) = storage::read(&config::settings_file()) else {
         return Map::new();
     };
     let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else {
@@ -138,11 +135,9 @@ fn load_raw_settings() -> Map<String, Value> {
     prune_old_telemetry(map)
 }
 
-fn save_raw_settings(settings: Map<String, Value>) {
-    let pruned = prune_old_telemetry(settings);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&Value::Object(pruned)) {
-        config::write_secure_file(&config::settings_file(), &bytes);
-    }
+fn save_raw_settings(settings: Map<String, Value>) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(&Value::Object(prune_old_telemetry(settings)))?;
+    storage::write(&config::settings_file(), &bytes)
 }
 
 pub fn get_api_key() -> String {
@@ -154,19 +149,6 @@ pub fn get_api_key() -> String {
         .unwrap_or("")
         .trim()
         .to_string()
-}
-
-pub async fn set_api_key(state: &Arc<AISearchState>, key: &str) -> bool {
-    let trimmed = key.trim().to_string();
-    let mut current = load_raw_settings();
-    current.insert("apiKey".to_string(), Value::String(trimmed.clone()));
-    current.insert("geminiApiKey".to_string(), Value::String(trimmed));
-    {
-        let mut guard = state.inner.lock().await;
-        guard.cached_models_key = None;
-    }
-    save_raw_settings(current);
-    true
 }
 
 fn default_fallback_model(provider: &str) -> DynamicModelInfo {
@@ -664,7 +646,7 @@ pub async fn save_ai_config(
     api_key: &str,
 ) -> Value {
     let trimmed_key = api_key.trim();
-    let mut current = load_raw_settings();
+    let current = load_raw_settings();
     let previous_key = current
         .get("apiKey")
         .or_else(|| current.get("geminiApiKey"))
@@ -682,12 +664,6 @@ pub async fn save_ai_config(
         trimmed_key.replace('•', "").trim().to_string()
     };
 
-    current.insert("apiKey".to_string(), Value::String(effective_key.clone()));
-    current.insert(
-        "geminiApiKey".to_string(),
-        Value::String(effective_key.clone()),
-    );
-
     let key_changed = previous_key != effective_key;
     let models = fetch_available_models(client, state, &effective_key, key_changed).await;
 
@@ -699,13 +675,16 @@ pub async fn save_ai_config(
             .unwrap_or_else(|| default_fallback_model(detect_provider(&effective_key)).id);
     }
 
+    let mut current = load_raw_settings();
+    current.remove("geminiApiKey");
+    current.insert("apiKey".to_string(), Value::String(effective_key));
     current.insert("selectedModel".to_string(), Value::String(chosen_model));
-    save_raw_settings(current);
+    if save_raw_settings(current).is_err() { return Value::Null; }
     get_ai_status(client, state).await
 }
 
 pub async fn get_ai_status(client: &reqwest::Client, state: &Arc<AISearchState>) -> Value {
-    let mut settings = load_raw_settings();
+    let settings = load_raw_settings();
     let api_key = settings
         .get("apiKey")
         .or_else(|| settings.get("geminiApiKey"))
@@ -727,11 +706,6 @@ pub async fn get_ai_status(client: &reqwest::Client, state: &Arc<AISearchState>)
             .first()
             .map(|m| m.id.clone())
             .unwrap_or_else(|| default_fallback_model(provider).id);
-        settings.insert(
-            "selectedModel".to_string(),
-            Value::String(selected_model.clone()),
-        );
-        save_raw_settings(settings.clone());
     }
 
     let active_model_info = models
@@ -940,11 +914,10 @@ fn record_telemetry(model_id: &str, provider: &str, tel: &ApiCallTelemetry) {
         "lastApiTelemetry".to_string(),
         serde_json::to_value(last_dict).unwrap_or_else(|_| json!({})),
     );
-    save_raw_settings(settings);
+    let _ = save_raw_settings(settings);
 }
 
-pub async fn recommend_songs<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn recommend_songs(
     client: &reqwest::Client,
     state: &Arc<AISearchState>,
     prompt: &str,
@@ -954,18 +927,14 @@ pub async fn recommend_songs<R: Runtime>(
         return json!({ "ok": false, "error": "Empty prompt.", "songs": [] });
     }
 
-    let status = get_ai_status(client, state).await;
-    let active_model_id = status
-        .get("activeModel")
-        .and_then(|v| v.as_str())
-        .unwrap_or("openai-fast")
-        .to_string();
-    let provider = status
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("pollinations")
-        .to_string();
     let api_key = get_api_key();
+    let provider = detect_provider(&api_key).to_string();
+    let models = fetch_available_models(client, state, &api_key, false).await;
+    let settings = load_raw_settings();
+    let selected = settings.get("selectedModel").and_then(Value::as_str);
+    let active_model_id = models.iter().find(|m| Some(m.id.as_str()) == selected)
+        .or_else(|| models.first()).map(|m| m.id.clone())
+        .unwrap_or_else(|| default_fallback_model(&provider).id);
 
     let (songs_opt, telemetry, err_opt) = match provider.as_str() {
         "gemini" => fetch_from_gemini(client, clean_prompt, &active_model_id, &api_key).await,
@@ -1020,64 +989,12 @@ pub async fn recommend_songs<R: Runtime>(
 
     record_telemetry(&active_model_id, &provider, &telemetry);
 
-    let search_futures = raw_suggestions
-        .into_iter()
-        .take(8)
-        .filter(|item| !item.title.is_empty())
-        .map(|item| async move {
-            let matched = ytm::search_track(app, &item.title, &item.artist).await;
-            (item, matched)
-        });
-
-    let mut resolved_songs = Vec::new();
-    for (item, matched_opt) in futures_util::future::join_all(search_futures).await {
-        if let Some(matched) = matched_opt {
-            if let Some(video_id) = matched
-                .get("videoId")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                let thumbnail = matched
-                    .get("thumbnail")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
-                resolved_songs.push(json!({
-                    "videoId": video_id,
-                    "title": item.title,
-                    "artist": item.artist,
-                    "reason": item.reason,
-                    "thumbnail": thumbnail
-                }));
-            }
-        }
-    }
-
-    let updated_status = get_ai_status(client, state).await;
-    if resolved_songs.is_empty() {
-        let err_msg = if config::is_spanish_system() {
-            "La IA generó recomendaciones, pero no se pudieron resolver en YouTube Music."
-        } else {
-            "AI generated recommendations, but none could be matched on YouTube Music."
-        };
-        return json!({
-            "ok": false,
-            "error": err_msg,
-            "provider": provider,
-            "model": active_model_id,
-            "tokensUsed": telemetry.total_tokens,
-            "songs": [],
-            "status": updated_status
-        });
-    }
-
     json!({
         "ok": true,
         "provider": provider,
         "model": active_model_id,
         "tokensUsed": telemetry.total_tokens,
-        "songs": resolved_songs,
-        "status": updated_status
+        "songs": raw_suggestions.into_iter().take(8).collect::<Vec<_>>()
     })
 }
 
