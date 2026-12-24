@@ -204,7 +204,7 @@ Check `%APPDATA%\Aura\session.log` after the problem occurs. Each diagnostic lau
 
 ### Offline checks
 
-Run `npm test` with Node 22.12+ and `npm run test:windows` for Rust tests. On a Windows desktop with WebView2, run `npm run test:windows -- --lib webview2_session_and_overlay -- --ignored` to test two blank windows with disposable profiles and simulated account states. On macOS, run `bash tests/macos.sh` after building the frontend, or pass the path to a debug build's assets directory. It checks a 1 MiB synthetic script response, simulated session transitions and virtual scrolling in a nonpersistent WebKit view.
+Run `npm test` with Node 22.12+ and `npm run test:windows` for Rust tests. On a Windows desktop with WebView2, run `npm run test:windows -- --lib webview2_session_and_overlay -- --ignored` to test two offline windows with disposable profiles and simulated account states. On macOS, run `bash tests/macos.sh` after building the frontend, or pass the path to a debug build's assets directory. It checks a 1 MiB synthetic script response, simulated session transitions and virtual scrolling in a nonpersistent WebKit view.
 
 The importer confirms up to 50 playlist items per write. Cancellation waits for the current write to settle. Reopen the importer in the same app process to resume pending items. If a write has an unknown outcome, inspect the destination before importing again. The job is held in memory and is lost on app exit.
 
