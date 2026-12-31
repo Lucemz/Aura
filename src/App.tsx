@@ -115,7 +115,7 @@ export const App: React.FC = () => {
             : webviewRef.current?.reload()
         }
         onLoadProfile={loadProfile}
-        onOpenGoogleLogin={login}
+        onOpenGoogleLogin={() => void login(ytmProfile.status === 'cookieMismatch')}
         onLogout={logout}
         onOpenAISearch={() => {
           setIsSettingsOpen(false);

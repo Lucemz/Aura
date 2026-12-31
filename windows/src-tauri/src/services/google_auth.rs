@@ -8,8 +8,19 @@ use crate::core::config::{self, YOUTUBE_MUSIC_HOME_URL};
 use crate::core::crypto;
 use crate::ui::window::AppState;
 
-pub const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Fnext%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+// Use the same Music template and account handoff as YouTube Music's Sign in link.
+pub const LOGIN_URL: &str = concat!(
+    "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true",
+    "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue",
+    "%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F",
+    "%26feature%3Dsign_in_button"
+);
 const SESSION_SCRIPT: &str = include_str!("../../../../shared/session.js");
+
+fn is_cookie_mismatch(url: &Url) -> bool {
+    url.origin().ascii_serialization() == "https://accounts.google.com"
+        && url.path().trim_end_matches('/') == "/CookieMismatch"
+}
 
 pub fn is_music(url: &Url) -> bool {
     url.origin().ascii_serialization() == YOUTUBE_MUSIC_HOME_URL
@@ -35,6 +46,9 @@ pub async fn session<R: Runtime>(app: &AppHandle<R>) -> &'static str {
     let Some(player) = app.get_webview("ytm") else {
         return "checking";
     };
+    if player.url().is_ok_and(|url| is_cookie_mismatch(&url)) {
+        return "cookieMismatch";
+    }
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     if player
         .eval_with_callback(SESSION_SCRIPT, move |value| {
@@ -77,14 +91,144 @@ pub fn build_sapisid_hash_header<R: Runtime>(app: &AppHandle<R>) -> Option<Strin
     ))
 }
 
-pub async fn sign_in_to_youtube_music<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub async fn sign_in_to_youtube_music<R: Runtime>(app: &AppHandle<R>, reset_cookies: bool) -> bool {
     let state = app.state::<AppState>();
     let _guard = state.session_action.lock().await;
     let Some(player) = app.get_webview("ytm") else {
         return false;
     };
-    // Keep the entire sign-in flow in the existing WebView2 profile.
+    if reset_cookies {
+        // A stale UI or a navigation alone must never sign the user out.
+        if !player.url().is_ok_and(|url| is_cookie_mismatch(&url)) {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    if reset_cookies
+        || (config::google_cookies_cache_file().is_file() && session(app).await == "signedOut")
+    {
+        if repair_login_cookies(&player, reset_cookies).await.is_err() {
+            return false;
+        }
+    }
     player.navigate(Url::parse(LOGIN_URL).unwrap()).is_ok()
+}
+
+#[cfg(windows)]
+pub(crate) async fn repair_login_cookies<R: Runtime>(
+    player: &tauri::Webview<R>,
+    reset: bool,
+) -> Result<(), String> {
+    // WebView2 queues deletes. Wait for a fresh snapshot before starting ServiceLogin.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while remove_login_cookies(player, reset).await? {
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[cfg(windows)]
+fn clean_snapshot(
+    manager: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CookieManager,
+    list: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CookieList,
+    reset: bool,
+) -> windows::core::Result<bool> {
+    use webview2_com::take_pwstr;
+    use windows::core::PWSTR;
+
+    let mut count = 0;
+    let mut removed = false;
+    let mut hosts = std::collections::HashMap::new();
+    // Keep the original COM objects. Converting to cookie::Cookie strips the leading dot.
+    unsafe {
+        list.Count(&mut count)?;
+        for i in 0..count {
+            let cookie = list.GetValueAtIndex(i)?;
+            let mut domain = PWSTR::null();
+            cookie.Domain(&mut domain)?;
+            let domain = take_pwstr(domain);
+            if reset {
+                if matches!(
+                    domain.trim_start_matches('.'),
+                    "google.com" | "accounts.google.com" | "youtube.com"
+                        | "accounts.youtube.com" | "www.youtube.com" | "music.youtube.com"
+                ) {
+                    manager.DeleteCookie(&cookie)?;
+                    removed = true;
+                }
+                continue;
+            }
+
+            // Aura 2.2.2 duplicated domain cookies onto these pairs of bare hosts.
+            // Leave genuine domain cookies, unpaired host cookies and __Host- cookies alone.
+            let site = match domain.as_str() {
+                "google.com" | "accounts.google.com" => "google.com",
+                "youtube.com" | "music.youtube.com" => "youtube.com",
+                _ => continue,
+            };
+            let mut name = PWSTR::null();
+            cookie.Name(&mut name)?;
+            let name = take_pwstr(name);
+            if name.starts_with("__Host-") {
+                continue;
+            }
+            let mut path = PWSTR::null();
+            cookie.Path(&mut path)?;
+            let key = (site, name, take_pwstr(path));
+            if let Some((other_domain, other)) = hosts.remove(&key) {
+                if other_domain != domain {
+                    manager.DeleteCookie(&other)?;
+                    manager.DeleteCookie(&cookie)?;
+                    removed = true;
+                }
+            } else {
+                hosts.insert(key, (domain, cookie));
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(windows)]
+async fn remove_login_cookies<R: Runtime>(
+    player: &tauri::Webview<R>,
+    reset: bool,
+) -> Result<bool, String> {
+    use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_2};
+    use windows::core::{Interface, PCWSTR};
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    player
+        .with_webview(move |view| {
+            let start = || unsafe {
+                let webview: ICoreWebView2_2 = view.controller().CoreWebView2()?.cast()?;
+                let manager = webview.CookieManager()?;
+                let delete = manager.clone();
+                let done = tx.clone();
+                manager.GetCookies(
+                    PCWSTR::null(),
+                    &GetCookiesCompletedHandler::create(Box::new(move |status, list| {
+                        let result = status.and_then(|_| {
+                            let list = list.ok_or_else(windows::core::Error::empty)?;
+                            clean_snapshot(&delete, &list, reset)
+                        });
+                        let _ = done.try_send(result);
+                        Ok(())
+                    })),
+                )
+            };
+            if let Err(err) = start() {
+                let _ = tx.try_send(Err(err));
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    rx.recv()
+        .await
+        .ok_or("Cookie manager unavailable")?
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(windows)]
@@ -127,6 +271,33 @@ pub async fn clear_youtube_session<R: Runtime>(app: &AppHandle<R>) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cookie_recovery_requires_the_google_error_page() {
+        assert!(is_cookie_mismatch(&Url::parse("https://accounts.google.com/CookieMismatch?hl=es").unwrap()));
+        for url in [
+            LOGIN_URL,
+            "https://accounts.google.com/v3/signin/identifier?next=/CookieMismatch",
+            "https://accounts.google.com.invalid/CookieMismatch",
+            "http://accounts.google.com/CookieMismatch",
+            "https://accounts.google.com:8080/CookieMismatch",
+        ] {
+            assert!(!is_cookie_mismatch(&Url::parse(url).unwrap()));
+        }
+    }
+
+    #[test]
+    fn login_returns_through_youtube_to_music() {
+        let login = Url::parse(LOGIN_URL).unwrap();
+        let params: std::collections::HashMap<_, _> = login.query_pairs().collect();
+        assert_eq!(params["ltmpl"], "music");
+        let handoff = Url::parse(&params["continue"]).unwrap();
+        assert!(is_login(&handoff));
+        assert_eq!(handoff.path(), "/signin");
+        let params: std::collections::HashMap<_, _> = handoff.query_pairs().collect();
+        assert_eq!(params["action_handle_signin"], "true");
+        assert_eq!(params["next"], "https://music.youtube.com/");
+    }
 
     #[test]
     fn only_music_origin_can_run_player_actions() {

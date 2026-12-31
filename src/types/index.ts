@@ -10,7 +10,7 @@ export type PlayerResult =
   | { ok: true; playlistId?: string }
   | { error: 'auth' | 'rateLimit' | 'unavailable' | 'invalid' | 'unknown' | 'rejected' };
 
-export type SessionStatus = 'checking' | 'active' | 'signingIn' | 'signedOut' | 'offline';
+export type SessionStatus = 'checking' | 'active' | 'signingIn' | 'cookieMismatch' | 'signedOut' | 'offline';
 
 export interface UserProfile {
   status?: SessionStatus;
@@ -168,7 +168,7 @@ declare global {
       openMusicBrowser: () => Promise<void>;
       getUserProfile: () => Promise<UserProfile>;
       playerAction: (action: PlayerAction) => Promise<PlayerResult | null>;
-      openGoogleLogin: () => Promise<boolean>;
+      openGoogleLogin: (resetCookies?: boolean) => Promise<boolean>;
       logout: () => Promise<boolean>;
       onAuthChanged: (callback: () => void) => () => void;
 

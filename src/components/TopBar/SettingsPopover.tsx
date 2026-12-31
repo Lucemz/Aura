@@ -275,10 +275,12 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             ) : (
               <button
                 onClick={onOpenGoogleLogin}
+                title={ytmProfile.status === 'cookieMismatch' ? t.topBar.resetCookiesHint : undefined}
                 className="w-full py-2 px-3 rounded-xl bg-white text-black hover:bg-neutral-200 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <LogIn className="w-4 h-4" />
-                <span>{ytmProfile.status === 'signingIn' ? t.topBar.browser : t.settings.signInGoogle}</span>
+                <span>{ytmProfile.status === 'cookieMismatch' ? t.topBar.resetCookies :
+                  ytmProfile.status === 'signingIn' ? t.topBar.browser : t.settings.signInGoogle}</span>
               </button>
             )}
 

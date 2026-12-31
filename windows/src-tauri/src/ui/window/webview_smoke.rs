@@ -80,6 +80,7 @@ async fn check(app: &AppHandle) -> Option<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    verify_cookie_recovery(&player).await?;
     if evaluate(&ui, "typeof window.auraAPI?.getYouTubeSession")
         .await
         .as_deref()
@@ -110,4 +111,37 @@ async fn check(app: &AppHandle) -> Option<()> {
         }
     }
     (ui.size().ok()? == collapsed).then_some(())
+}
+
+// All cookies belong to this test's disposable profile. No requests leave the machine.
+async fn verify_cookie_recovery(player: &tauri::Webview) -> Option<()> {
+    for (name, domain) in [
+        ("legacy", "google.com"),
+        ("legacy", "accounts.google.com"),
+        ("legacy", "youtube.com"),
+        ("legacy", "music.youtube.com"),
+        ("unpaired", "accounts.google.com"),
+        ("unrelated", "example.org"),
+    ] {
+        let cookie = tauri::webview::Cookie::build((name, "test"))
+            .domain(domain)
+            .path("/")
+            .secure(true)
+            .build();
+        player.set_cookie(cookie).ok()?;
+    }
+    let names = || -> Option<Vec<String>> {
+        let mut names: Vec<_> = player.cookies().ok()?.iter().map(|c| c.name().to_owned()).collect();
+        names.sort();
+        Some(names)
+    };
+    while names()?.len() < 6 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    google_auth::repair_login_cookies(player, false).await.ok()?;
+    if names()? != ["unpaired", "unrelated"] {
+        return None;
+    }
+    google_auth::repair_login_cookies(player, true).await.ok()?;
+    (names()? == ["unrelated"]).then_some(())
 }

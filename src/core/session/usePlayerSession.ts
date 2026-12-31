@@ -19,7 +19,7 @@ export function usePlayerSession() {
     if (request !== generation.current) return;
     if (status === 'active') {
       setProfile(previous => ({ ...previous, loggedIn: true, status }));
-    } else if (status === 'signedOut' || status === 'signingIn') {
+    } else if (status === 'signedOut' || status === 'signingIn' || status === 'cookieMismatch') {
       setProfile({ loggedIn: false, status });
     } else {
       // A transient webview or network failure is not evidence of logout.
@@ -56,7 +56,7 @@ export function usePlayerSession() {
     };
   }, [refresh]);
 
-  const login = async () => {
+  const login = async (resetCookies = false) => {
     const api = window.auraAPI;
     if (!api || busy.current) return;
     if (profile.status === 'signingIn') {
@@ -66,7 +66,9 @@ export function usePlayerSession() {
     busy.current = true;
     generation.current++;
     try {
-      if (await api.openGoogleLogin()) setProfile({ loggedIn: false, status: 'signingIn' });
+      if (await api.openGoogleLogin(resetCookies && profile.status === 'cookieMismatch')) {
+        setProfile({ loggedIn: false, status: 'signingIn' });
+      }
     } catch {
       setProfile(previous => ({ ...previous, status: 'checking' }));
     } finally {

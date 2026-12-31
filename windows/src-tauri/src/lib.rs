@@ -179,10 +179,11 @@ async fn get_user_profile<R: Runtime>(
 async fn open_google_login<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
+    reset_cookies: bool,
 ) -> Result<bool, String> {
     ensure_ui_webview(&webview)?;
     crate::services::session_log::record("login requested");
-    Ok(google_auth::sign_in_to_youtube_music(&app).await)
+    Ok(google_auth::sign_in_to_youtube_music(&app, reset_cookies).await)
 }
 
 #[tauri::command]

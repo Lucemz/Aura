@@ -58,6 +58,8 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
 }) => {
   const { t } = useI18n();
   const isRightWindowControls = window.auraAPI?.capabilities?.windowControlsSide === 'right';
+  const repair = ytmProfile.status === 'cookieMismatch';
+  const signingIn = ytmProfile.status === 'signingIn';
 
   return (
     <header
@@ -103,10 +105,10 @@ export const TopNavigationBar: React.FC<TopNavigationBarProps> = ({
           <button
             onClick={onOpenGoogleLogin}
             className="px-3 py-1 rounded-lg bg-white text-black hover:bg-neutral-200 text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-            title={ytmProfile.status === 'signingIn' ? t.topBar.browserHint : t.topBar.signInTooltip}
+            title={repair ? t.topBar.resetCookiesHint : signingIn ? t.topBar.browserHint : t.topBar.signInTooltip}
           >
             <LogIn className="w-3.5 h-3.5" />
-            <span>{ytmProfile.status === 'signingIn' ? t.topBar.browser : t.topBar.signIn}</span>
+            <span>{repair ? t.topBar.resetCookies : signingIn ? t.topBar.browser : t.topBar.signIn}</span>
           </button>
         )}
 

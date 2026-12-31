@@ -8,6 +8,7 @@ export async function testSession(root: Root) {
   let notify: () => void;
   let resolve: (value: SessionStatus) => void;
   let pending = false;
+  const loginRequests: boolean[] = [];
   window.auraAPI = {
     getYouTubeSession: () => new Promise<SessionStatus>(finish => {
       pending = true;
@@ -18,6 +19,7 @@ export async function testSession(root: Root) {
       return () => {};
     },
     logout: async () => true,
+    openGoogleLogin: async reset => { loginRequests.push(!!reset); return true; },
   } as Window['auraAPI'];
 
   function Probe() {
@@ -49,5 +51,13 @@ export async function testSession(root: Root) {
   resolve!('active');
   await waitFor(() => current.profile.status === 'signedOut');
   if (current!.profile.loggedIn) throw new Error('Stale response restored the account');
+  notify!();
+  await waitFor(() => pending);
+  resolve!('cookieMismatch');
+  await waitFor(() => current.profile.status === 'cookieMismatch');
+  if (loginRequests.length) throw new Error('Cookie recovery must wait for a click');
+  await current!.login(true);
+  await waitFor(() => current.profile.status === 'signingIn');
+  if (loginRequests.join() !== 'true') throw new Error('Cookie recovery did not retry in Aura');
   flushSync(() => root.unmount());
 }

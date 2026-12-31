@@ -185,6 +185,10 @@ Signing out explicitly clears player cookies and attempts to remove the legacy `
 
 Aura migrates Spotify tokens and AI keys on access. Windows protects the token and settings files with user-scoped DPAPI in `%APPDATA%\Aura`. macOS uses Keychain for secrets and keeps preferences and usage history in `~/Library/Application Support/Aura/`. Older versions may need credentials re-entered after migration.
 
+### Windows sign-in recovery
+
+If Google reports a cookie mismatch, click **Reset cookies** in Aura's title bar to clear Google and YouTube sign-in cookies in the player and retry. This keeps your settings, local storage and external browser profile intact. On older installations, signing in while disconnected also removes paired host-only cookie copies left by Aura 2.2.2. Aura checks only for the presence of the old export file and never loads its contents.
+
 ### Windows session diagnostics
 
 Fully quit Aura. From PowerShell in the folder containing the new Windows executable, run

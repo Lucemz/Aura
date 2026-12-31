@@ -97,6 +97,10 @@ jobs:
           - **macOS (Apple Silicon `arm64`, macOS 13+):** `Aura-Safari-arm64.dmg` (~2 MB native Swift + `WKWebView` with Apple Spatial Audio & Mac `Music.app` importer)
           - **Windows 10/11 (x64):** `Aura-Windows-x64-Setup.exe` (NSIS installer) or `Aura-Windows-x64.msi` (native Rust + Tauri v2 + shared low-RAM Edge WebView2)
 
+          ### Windows sign-in
+          - Fix Google sign-in for upgraded installations with duplicate player cookies. Sign in again inside Aura after updating.
+          - If Google still reports a cookie mismatch, select **Reset cookies** (**Restablecer cookies**) in the title bar to clear Google and YouTube cookies inside Aura and retry. This keeps your preferences and external browser data intact.
+
           ### Highlights
           - **Ultra-Low RAM on Both Platforms:** Zero bundled Chromium — macOS uses Safari `WKWebView` (`~2 MB`) and Windows uses system Edge `WebView2` with a shared process/cache environment.
           - **Multi-Model Aura AI Search:** Keyless Pollinations default + Gemini, OpenAI, Groq, Anthropic Claude, and OpenRouter with dynamic `/models` discovery & 7-day rolling telemetry.

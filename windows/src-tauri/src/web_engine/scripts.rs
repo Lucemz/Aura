@@ -149,7 +149,7 @@ pub const UI_BRIDGE_INJECTION_JS: &str = r###"
     getYouTubeSession: () => invoke('get_youtube_session'),
     openMusicBrowser: () => invoke('open_music_browser'),
     getUserProfile: () => invoke('get_user_profile'),
-    openGoogleLogin: () => invoke('open_google_login'),
+      openGoogleLogin: (resetCookies = false) => invoke('open_google_login', { resetCookies }),
     logout: () => invoke('logout'),
     onAuthChanged: (cb) => {
       authListeners.add(cb);
